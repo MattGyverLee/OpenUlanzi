@@ -230,13 +230,14 @@ function notify(text, bad = false) {
 }
 
 let saveTimer = null;
+let saving = Promise.resolve();
 
 async function flushSave() {
   if (saveTimer === null) return;
   clearTimeout(saveTimer);
   saveTimer = null;
   try {
-    await invoke('save_config', { device: state.device, config: state.cfg });
+    await (saving = invoke('save_config', { device: state.device, config: state.cfg }));
     $('notice').hidden = true;
   } catch (e) {
     notify(`Not saved: ${e}`, true);
@@ -246,6 +247,23 @@ async function flushSave() {
 function save() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(flushSave, 250);
+}
+
+/** Picks up changes made to the file outside the editor, which the next save would otherwise undo. */
+async function reloadConfig() {
+  if (saveTimer !== null || !state.cfg || $('dialog').open) return; // a dialog edits the objects it was given
+  await saving.catch(() => {});
+  let cfg;
+  try {
+    cfg = await invoke('get_config', { device: state.device });
+  } catch {
+    return; // a broken file is reported when it is next opened; keep editing what we have
+  }
+  if (saveTimer !== null || JSON.stringify(cfg) === JSON.stringify(state.cfg)) return;
+  state.cfg = cfg;
+  state.profile = Math.min(state.profile, cfg.profile.length - 1);
+  state.page = Math.min(state.page, profile().page.length - 1);
+  draw();
 }
 
 /** Change a control's binding, creating it if needed and dropping it if nothing is left. */
@@ -2061,6 +2079,8 @@ async function start() {
   state.collapsed = new Set(JSON.parse(recall('collapsed') ?? '[]'));
   const { listen } = window.__TAURI__.event;
   $('device').addEventListener('change', () => switchDevice($('device').value));
+  // Closing the window only hides it, so check the file each time it comes back.
+  window.addEventListener('focus', reloadConfig);
   state.version = await invoke('app_version');
   usePlugins(await invoke('get_plugins'));
   await loadDevices();
