@@ -1,4 +1,5 @@
 //! Pages, held layers and tap/hold. Pure: time and the focused window come from the caller.
+use crate::accessory;
 use crate::config::{control_index, Action, Binding, Config, Display, KeyAt, Look, PluginView, Surfaces, Target, Visual, APP_LAYER, DEFAULT_PROFILE, FOLDER_BACK_KEY, HOLD_STEPS, PLUGIN_BUTTON};
 use crate::platform::Window;
 use crate::protocol::{Input, Knob, WIDE};
@@ -10,8 +11,10 @@ const BORDER_DELAY_MS: u64 = 120;
 /// The deck can report a held key as briefly up when another key goes down, so a held page
 /// outlives its key by this much and picks up again if the key comes back.
 const HOLD_GRACE_MS: u64 = 150;
-/// Knobs and side buttons, which a plugin page leaves alone.
-const OTHER_CONTROLS: std::ops::RangeInclusive<u8> = 15..=19;
+/// Knobs, side buttons and accessories, which a plugin page leaves alone.
+fn other_controls() -> impl Iterator<Item = u8> {
+    (15..=19).chain(accessory::indexes())
+}
 
 struct Held {
     control: u8,
@@ -107,6 +110,8 @@ pub struct Engine {
     focus_rule: Option<usize>,
     /// The profile matching the focused app, whether or not it switches by itself.
     focused: Option<usize>,
+    /// The overlay matching the focused app: its first page's controls win over the profile's.
+    overlay: Option<usize>,
     /// Keys a button holds down until it comes back up, by control.
     holding: HashMap<u8, String>,
     /// What a folder's fixed key does.
@@ -138,6 +143,7 @@ impl Engine {
             cfg,
             focus_rule: None,
             focused: None,
+            overlay: None,
             holding: HashMap::new(),
             back: Binding {
                 label: "Back".into(),
@@ -170,6 +176,7 @@ impl Engine {
         self.cfg = cfg;
         self.focus_rule = None;
         self.focused = None;
+        self.overlay = None;
         self.follow = None;
         self.history.clear();
         self.blocked = false; // the new config may have no key left to unblock with
@@ -184,7 +191,7 @@ impl Engine {
     /// The plugin pages and buttons on the deck right now, held pages included.
     pub fn plugin_views(&self) -> HashSet<PluginView> {
         let mut views = HashSet::new();
-        for control in (0..=WIDE).chain(OTHER_CONTROLS) {
+        for control in (0..=WIDE).chain(other_controls()) {
             let (profile, page) = self.place(control);
             let here = &self.cfg.profiles[profile].pages[page];
             if control <= WIDE && here.plugin.is_some() {
@@ -242,8 +249,10 @@ impl Engine {
     /// Follows `on_focus` profiles. Acts only when the matching profile changes, so a page or
     /// profile opened by hand stays put until the user moves to another app.
     pub fn focus_changed(&mut self, window: &Window) {
-        self.focused = self.cfg.profiles.iter().position(|p| p.matches(window));
-        let rule = self.cfg.profiles.iter().position(|p| p.on_focus && p.matches(window));
+        let profiles = &self.cfg.profiles;
+        self.overlay = profiles.iter().position(|p| p.overlay && p.matches(window));
+        self.focused = profiles.iter().position(|p| !p.overlay && p.matches(window));
+        let rule = profiles.iter().position(|p| !p.overlay && p.on_focus && p.matches(window));
         if let Some(mut follow) = self.follow {
             if self.focused == Some(follow.app) {
                 self.focus_rule = rule;
@@ -290,11 +299,26 @@ impl Engine {
         (profile, page)
     }
 
+    /// The profile turned this control's device off.
+    fn off(&self, profile: usize, control: u8) -> bool {
+        let device = accessory::device_of(control);
+        self.cfg.profiles[profile].disabled.iter().any(|d| d == device)
+    }
+
     fn lookup(&self, control: u8) -> Option<(&Binding, usize)> {
+        if let Some(overlay) = self.overlay.filter(|o| !self.off(*o, control)) {
+            if let Some(b) = self.cfg.profiles[overlay].pages[0].keys.get(&control) {
+                return Some((b, overlay));
+            }
+        }
         let (profile, page) = self.place(control);
         let here = &self.cfg.profiles[profile].pages[page];
+        // Before the device check: a folder must never become a dead end.
         if control == FOLDER_BACK_KEY && here.folder {
             return Some((&self.back, profile));
+        }
+        if self.off(profile, control) {
+            return None;
         }
         if let Some(view) = here.plugin.as_ref().filter(|_| control <= WIDE) {
             let drawn = self.surfaces.get(&view.instance()).filter(|s| !s.is_empty());
@@ -480,7 +504,7 @@ impl Engine {
             return self.cfg.profiles[owner].page_index(name).map(|page| (owner, page));
         }
         let w = window()?;
-        let profile = self.cfg.profiles.iter().position(|p| p.on_hold && p.matches(&w))?;
+        let profile = self.cfg.profiles.iter().position(|p| !p.overlay && p.on_hold && p.matches(&w))?;
         Some((profile, 0))
     }
 
@@ -831,6 +855,92 @@ mod tests {
         e.perform(Action::BlockInput, true);
         assert_eq!(key(&mut e, 0, false, 900), [Action::KeyUp("vk14".into())], "even while input is blocked");
         assert!(key(&mut e, 0, true, 1000).is_empty(), "blocked");
+    }
+
+    #[test]
+    fn an_overlay_adds_its_controls_while_its_app_has_focus() {
+        let cfg = r#"
+            [[profile]]
+            name = "Default"
+            [[profile.page]]
+            name = "main"
+            [profile.page.keys.0]
+            action = { open = "deck" }
+            [profile.page.keys.vibekey1]
+            action = { open = "default-vibe" }
+            [[profile]]
+            name = "Happy vibe"
+            exe = "happy.exe"
+            overlay = true
+            [[profile.page]]
+            name = "main"
+            [profile.page.keys.vibekey1]
+            action = { open = "happy-vibe" }
+        "#;
+        let mut e = Engine::new(Config::parse(cfg).unwrap());
+        let vibe = accessory::control_index("vibekey1").unwrap();
+        e.focus_changed(&Window { exe: r"C:\x\Happy.exe".into(), title: "Happy".into() });
+        assert_eq!(e.profile_name(), "Default", "the deck stays where it was");
+        assert_eq!(key(&mut e, vibe, true, 100), [Action::Open("happy-vibe".into())]);
+        key(&mut e, vibe, false, 130);
+        assert_eq!(key(&mut e, 0, true, 200), [Action::Open("deck".into())], "what it doesn't set stays");
+        key(&mut e, 0, false, 230);
+        e.focus_changed(&Window { exe: "code.exe".into(), title: "x".into() });
+        assert_eq!(key(&mut e, vibe, true, 300), [Action::Open("default-vibe".into())]);
+    }
+
+    #[test]
+    fn a_device_turned_off_does_nothing_and_an_overlay_turned_off_lets_go() {
+        let cfg = r#"
+            [[profile]]
+            name = "Default"
+            disabled = ["dial"]
+            [[profile.page]]
+            name = "main"
+            [profile.page.keys.vibekey1]
+            action = { open = "default-vibe" }
+            [profile.page.keys.dial1]
+            action = { open = "dial" }
+            [[profile]]
+            name = "Happy vibe"
+            exe = "happy.exe"
+            overlay = true
+            disabled = ["vibekey"]
+            [[profile.page]]
+            name = "main"
+            [profile.page.keys.vibekey1]
+            action = { open = "happy-vibe" }
+        "#;
+        let mut e = Engine::new(Config::parse(cfg).unwrap());
+        let (vibe, dial) = (accessory::control_index("vibekey1").unwrap(), accessory::control_index("dial1").unwrap());
+        assert!(key(&mut e, dial, true, 100).is_empty(), "off in this profile");
+        e.focus_changed(&Window { exe: "happy.exe".into(), title: String::new() });
+        assert_eq!(key(&mut e, vibe, true, 200), [Action::Open("default-vibe".into())], "the overlay keeps out");
+    }
+
+    #[test]
+    fn accessories_keep_the_page_a_folder_opened_from() {
+        let cfg = r#"
+            [[profile]]
+            name = "p"
+            [[profile.page]]
+            name = "main"
+            [profile.page.keys.0]
+            action = { page = "f" }
+            [profile.page.keys.vibekey1]
+            action = { open = "main" }
+            [[profile.page]]
+            name = "f"
+            folder = true
+            [profile.page.keys.vibekey1]
+            action = { open = "folder" }
+        "#;
+        let mut e = Engine::new(Config::parse(cfg).unwrap());
+        key(&mut e, 0, true, 100);
+        key(&mut e, 0, false, 130);
+        assert_eq!(e.page_name(), "f");
+        let vibe = accessory::control_index("vibekey1").unwrap();
+        assert_eq!(key(&mut e, vibe, true, 200), [Action::Open("main".into())]);
     }
 
     #[test]

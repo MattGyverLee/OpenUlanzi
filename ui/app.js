@@ -2,6 +2,9 @@ const KEYS = [...Array(13).keys()].map(String);
 const KNOBS = ['knob1', 'knob2', 'knob3'];
 const SCREENS = [...KEYS, 'wide'];
 const CONTROL_NAMES = { wide: 'Wide screen', side1: 'Left side button', side2: 'Right side button', knob1: 'Left knob', knob2: 'Middle knob', knob3: 'Right knob' };
+/** Accessories like the Vibe Key and Dial, as the app describes them, and their controls by name. */
+let ACCESSORIES = [];
+const ACCESSORY_CONTROLS = new Map();
 const APP_LAYER = '@app';
 const DEFAULT_PROFILE = '@default';
 const BACK_KEY = '0';
@@ -167,6 +170,8 @@ const state = {
   device: '', devices: [], plugins: [], cfg: null, profile: 0, page: 0,
   /** Every selected control. Shift+click ranges start at the anchor. */
   selection: new Set(), anchor: null,
+  /** Devices woken up for editing in a profile that doesn't set them yet, as "profile\ndevice". */
+  awake: new Set(),
   /** The one selected control, or null when none or several are. */
   get selected() { return this.selection.size === 1 ? [...this.selection][0] : null; },
   set selected(control) { this.selection = new Set(control === null ? [] : [control]); this.anchor = control; },
@@ -211,13 +216,20 @@ const isPluginKey = (control) => !!page().plugin && hasScreen(control);
 const isFixed = (control) => isBackKey(control) || isPluginKey(control);
 const fixedNote = (control) => (isBackKey(control) ? 'A folder always keeps Back on this key.' : 'The plugin decides what this key shows and does.');
 const binding = (control) => page().keys[control];
-const controlName = (c) => CONTROL_NAMES[c] ?? `Key ${Number(c) + 1}`;
-const isKnob = (c) => KNOBS.includes(c);
+const accessoryName = (c) => {
+  const found = ACCESSORY_CONTROLS.get(c);
+  return found && `${found.kind.name}: ${found.control.label}`;
+};
+const controlName = (c) => CONTROL_NAMES[c] ?? accessoryName(c) ?? `Key ${Number(c) + 1}`;
+const isKnob = (c) => KNOBS.includes(c) || !!ACCESSORY_CONTROLS.get(c)?.control.knob;
 const hasScreen = (c) => SCREENS.includes(c);
 const hasDials = () => state.cfg.model === 'd200x';
+/** Knob actions are offered when some knob is on screen. */
+const hasKnobs = () => hasDials() || shownAccessories().some((kind) => kind.controls.some((c) => c.knob));
+const accessoryNames = (kinds = ACCESSORIES) => kinds.flatMap((kind) => kind.controls.map((c) => c.name));
 /** Controls in the order a Shift+click range runs through them. */
-const ORDER = [...KEYS, 'wide', 'side1', 'side2', ...KNOBS];
-const selectedList = () => ORDER.filter((c) => state.selection.has(c));
+const order = () => [...KEYS, 'wide', 'side1', 'side2', ...KNOBS, ...accessoryNames()];
+const selectedList = () => order().filter((c) => state.selection.has(c));
 /** Settings carry whole only between controls of the same kind. */
 const kindOf = (c) => (isKnob(c) ? 'knob' : c === 'wide' ? 'wide' : hasScreen(c) ? 'key' : 'side');
 const ACTION_FIELDS = ['action', 'double', 'hold', 'hold_ms', 'left', 'right', 'press_left', 'press_right'];
@@ -332,9 +344,10 @@ function pickControl(e, control) {
     state.selection = next;
     state.anchor = control;
   } else if (e.shiftKey && state.anchor !== null) {
-    const [from, to] = [ORDER.indexOf(state.anchor), ORDER.indexOf(control)].sort((a, b) => a - b);
-    const shown = (c) => !isFixed(c) && document.querySelector(`.deck [data-control="${c}"]:not(.locked)`);
-    state.selection = new Set(ORDER.slice(from, to + 1).filter(shown));
+    const all = order();
+    const [from, to] = [all.indexOf(state.anchor), all.indexOf(control)].sort((a, b) => a - b);
+    const shown = (c) => !isFixed(c) && document.querySelector(`.bench [data-control="${c}"]:not(.locked)`);
+    state.selection = new Set(all.slice(from, to + 1).filter(shown));
   } else {
     return select(control);
   }
@@ -640,13 +653,14 @@ function keyButton(control, shown) {
   return el;
 }
 
-function sideButton(control) {
+function sideButton(control, empty = 'Empty') {
   const b = binding(control);
   const el = h('button', {
     class: 'ctl side',
     'aria-pressed': String(state.selection.has(control)),
+    'aria-label': `${controlName(control)}${b?.label ? `: ${b.label}` : ''}`,
     onclick: (e) => pickControl(e, control),
-  }, b?.label || (b ? 'In use' : 'Empty'));
+  }, b?.label || (b ? 'In use' : empty));
   addMarks(el, b, KEY_STATES);
   wireDrag(el, control);
   return el;
@@ -675,11 +689,197 @@ function drawDeck() {
   }
   // Only the D200X has knobs and side buttons, and USB can't tell, so the Settings model decides.
   deck.classList.toggle('folder', !!page().folder);
+  const used = devicesUsed();
+  const deckName = DECK_NAMES[state.cfg.model] ?? 'deck';
+  const deckOff = isOff('deck');
+  const deckAsleep = deckOff || asleep('deck', used);
+  deck.classList.toggle('dormant', deckAsleep);
   const extras = hasDials() ? [sideButton('side1'), sideButton('side2'), ...KNOBS.map(knob)] : [];
   deck.replaceChildren(
+    deviceHead('deck', deckName),
     ...KEYS.map((c) => keyButton(c, shown.get(c))), keyButton('wide', shown.get('wide')), ...extras,
+    ...(deckAsleep ? [wakeButton('deck', deckName)] : []),
   );
   refreshDrawings(); // redraws only on a change, so this settles
+  // Devices this profile sets come first; the others wait, dimmed, below.
+  const kinds = shownAccessories().map((kind) => [kind, isOff(kind.id) || asleep(kind.id, used)]).sort((a, b) => a[1] - b[1]);
+  const panels = document.querySelector('.accessories');
+  panels?.classList.toggle('folder', !!page().folder);
+  panels?.replaceChildren(...kinds.map(([kind, dormant]) => accessoryPanel(kind, dormant)));
+}
+
+const DECK_NAMES = { d200x: 'D200X', d200h: 'D200H', d200: 'D200' };
+
+/** Devices the profile sets on any page: `deck`, or an accessory kind's id. */
+function devicesUsed() {
+  const used = new Set();
+  for (const p of profile().page) {
+    for (const c of Object.keys(p.keys)) used.add(ACCESSORY_CONTROLS.get(c)?.kind.id ?? 'deck');
+  }
+  return used;
+}
+
+/** A device the profile leaves alone waits, dimmed, until woken up to set it. The deck always shows
+    a whole profile, so it only waits in one that adds to the profile showing. */
+function asleep(device, used) {
+  if (used.has(device) || state.awake.has(`${profile().name}\n${device}`)) return false;
+  return device !== 'deck' || !!profile().overlay;
+}
+
+/** Turned off in this profile: its settings here are kept but do nothing. */
+const isOff = (device) => (profile().disabled ?? []).includes(device);
+
+function setOff(device, off) {
+  const list = (profile().disabled ?? []).filter((d) => d !== device);
+  if (off) list.push(device);
+  if (list.length) profile().disabled = list;
+  else delete profile().disabled;
+  save();
+  drawDeck();
+}
+
+/** A device's name, with its On/Off switch for this profile. */
+function deviceHead(device, name, ...extra) {
+  const on = !isOff(device);
+  const why = profile().overlay
+    ? 'Off: this profile leaves it to the profile showing underneath.'
+    : 'Off: it does nothing while this profile is showing. Its settings here are kept.';
+  return h('div', { class: 'device-head' },
+    h('span', { class: 'device-name' }, name), ...extra,
+    h('button', {
+      type: 'button', class: 'switch', role: 'switch', 'aria-checked': String(on),
+      title: on ? `Turn the ${name} off in this profile` : why,
+      onclick: () => setOff(device, on),
+    }, h('span', { class: 'switch-knob' }), on ? 'On' : 'Off'));
+}
+
+function wakeButton(device, name) {
+  if (isOff(device)) return h('div', { class: 'wake' }, h('p', {}, `Off in this profile. Turn it on with the switch above.`));
+  const why = device === 'deck' ? 'It keeps the profile it is showing.' : 'This profile does not set it.';
+  return h('div', { class: 'wake' },
+    h('p', {}, why),
+    h('button', { type: 'button', onclick: () => setUpDialog(device, name) }, icon('power-bold'), `Set up the ${name} in this profile`));
+}
+
+const deviceOf = (control) => ACCESSORY_CONTROLS.get(control)?.kind.id ?? 'deck';
+
+/** Pages a binding opens or shows, which only exist in the profile it came from. */
+function pagesNamed(b) {
+  const names = [];
+  for (const slot of ACTION_SLOTS) actionLists(b[slot], (a) => { if (a.page) names.push(a.page); if (a.show && a.show !== APP_LAYER) names.push(a.show); });
+  return names;
+}
+
+/** Wakes a device for this profile: empty, or with what another profile already sets on it. */
+function setUpDialog(device, name) {
+  const wake = () => state.awake.add(`${profile().name}\n${device}`);
+  const owned = (keys) => Object.keys(keys).filter((c) => deviceOf(c) === device);
+  // An accessory is the same on every page, so one page per profile will do; the deck is not.
+  const sources = state.cfg.profile.flatMap((p, i) => {
+    if (i === state.profile) return [];
+    const pages = p.page.filter((pg) => !pg.folder && owned(pg.keys).length);
+    return (device === 'deck' ? pages : pages.slice(0, 1))
+      .map((pg) => ({ profile: p, page: pg, label: device === 'deck' && pages.length > 1 ? `${p.name} · ${pg.name}` : p.name }));
+  });
+  const scratch = () => { $('dialog').close(); wake(); drawDeck(); };
+  if (!sources.length) return scratch();
+  const copy = (source) => {
+    // An accessory goes on every page, so it does the same whichever page is up; the deck on this one.
+    const targets = device === 'deck' ? [page()] : profile().page.filter((pg) => !pg.folder);
+    const ours = new Set(profile().page.map((pg) => pg.name));
+    let copied = 0;
+    let skipped = 0;
+    for (const control of owned(source.page.keys)) {
+      const b = source.page.keys[control];
+      if (pagesNamed(b).some((n) => !ours.has(n))) { skipped++; continue; }
+      for (const target of targets) target.keys[control] ??= structuredClone(b);
+      copied++;
+    }
+    $('dialog').close();
+    wake();
+    save();
+    drawDeck();
+    const note = skipped ? ` ${skipped} skipped: they open pages only ${source.profile.name} has.` : '';
+    notify(`Copied ${copied} ${name} controls from ${source.label}.${note}`, copied === 0);
+  };
+  const select = h('select', { 'aria-label': 'Profile to copy from' }, ...sources.map((s, i) => h('option', { value: i }, s.label)));
+  const where = device === 'deck' ? `onto ${page().name}` : 'onto every page of this profile';
+  openDialog(
+    dialogHead(`Set up the ${name}`),
+    h('div', { class: 'profile-form' },
+      h('p', {}, `Start empty, or copy what another profile already sets on the ${name}, ${where}. You can change it afterwards.`),
+      field('Copy from', select)),
+    dialogFoot(
+      h('button', { class: 'plain', onclick: scratch }, 'Start from scratch'),
+      h('button', { class: 'plain primary', onclick: () => copy(sources[Number(select.value)]) }, 'Copy')),
+  );
+  $('dialog').classList.add('narrow');
+}
+
+/** Accessories that are connected, or that some page of this config already sets up. */
+function shownAccessories() {
+  const connected = state.status?.accessories ?? [];
+  const used = new Set(allPages().flatMap((p) => Object.keys(p.keys)));
+  return ACCESSORIES.filter((kind) => connected.includes(kind.id) || kind.controls.some((c) => used.has(c.name)));
+}
+
+/** An accessory drawn as the hardware, each control's label pinned to it. Keys work like side
+    buttons, the knob like a knob. A kind with no drawing gets a plain grid. */
+function accessoryPanel(kind, dormant) {
+  const connected = (state.status?.accessories ?? []).includes(kind.id);
+  const title = deviceHead(kind.id, kind.name, connected ? null : h('span', { class: 'accessory-state' }, 'Not connected'));
+  const art = ACCESSORY_ART[kind.id];
+  const wake = dormant ? wakeButton(kind.id, kind.name) : null;
+  const panel = (...body) => h('section', { class: `accessory ${kind.id}${dormant ? ' dormant' : ''}`, 'aria-label': kind.name }, title, ...body, wake);
+  if (!art) return panel(accessoryGrid(kind));
+  const svg = (inner) => `<svg viewBox="0 0 ${art.width} ${art.height}" aria-hidden="true">${inner}</svg>`;
+  const x = (v) => `${(v / art.width) * 100}%`;
+  const y = (v) => `${(v / art.height) * 100}%`;
+  const pins = [];
+  const pills = kind.controls.filter((c) => art.places[c.name]).map((c) => {
+    const { pin, pill, width = PILL.width } = art.places[c.name];
+    // The pin runs to whichever edge of the label faces the control.
+    const edge = Math.abs(pill[1] - pin[1]) > PILL.height / 2 && Math.abs(pill[0] - pin[0]) < width / 2
+      ? [pill[0], pill[1] + Math.sign(pin[1] - pill[1]) * PILL.height / 2]
+      : [pill[0] + Math.sign(pin[0] - pill[0]) * width / 2, pill[1]];
+    pins.push(`<line x1="${pin[0]}" y1="${pin[1]}" x2="${edge[0]}" y2="${edge[1]}"/><circle cx="${pin[0]}" cy="${pin[1]}" r="4"/><circle cx="${edge[0]}" cy="${edge[1]}" r="3"/>`);
+    const el = labelPill(c);
+    Object.assign(el.style, { left: x(pill[0] - width / 2), top: y(pill[1] - PILL.height / 2), width: x(width), height: y(PILL.height) });
+    return el;
+  });
+  const drawing = h('div', { class: 'accessory-drawing' });
+  drawing.innerHTML = svg(art.svg) + svg(`<g class="pins">${pins.join('')}</g>`);
+  drawing.append(...pills);
+  drawing.style.aspectRatio = `${art.width} / ${art.height}`;
+  // Drawn a little under size, so the usual pair fits side by side under the deck.
+  drawing.style.width = `${art.width * ART_SCALE}px`;
+  return panel(drawing);
+}
+
+/** A control's label beside the drawing, with the marks for what it does. */
+function labelPill(c) {
+  const b = binding(c.name);
+  const el = h('button', {
+    class: b ? 'ctl pill' : 'ctl pill empty',
+    'aria-pressed': String(state.selection.has(c.name)),
+    'aria-label': `${controlName(c.name)}${b?.label ? `: ${b.label}` : ''}`,
+    title: controlName(c.name),
+    onclick: (e) => pickControl(e, c.name),
+  }, h('span', { class: 'pill-text' }, b?.label || (b ? 'In use' : c.label)));
+  addMarks(el, b, c.knob ? KNOB_STATES : KEY_STATES);
+  wireDrag(el, c.name);
+  return el;
+}
+
+function accessoryGrid(kind) {
+  const cells = kind.controls.map((c) => {
+    const el = c.knob ? knob(c.name) : sideButton(c.name, c.label);
+    el.title ||= c.label;
+    el.style.gridRow = `${c.row + 1} / span ${c.rows}`;
+    el.style.gridColumn = String(c.col + 1);
+    return el;
+  });
+  return h('div', { class: 'accessory-body', style: `grid-template-columns: repeat(${kind.columns}, minmax(0, 1fr))` }, ...cells);
 }
 
 function actionLists(action, visit) {
@@ -831,11 +1031,11 @@ function addFolder() {
   draw();
 }
 
-/** A new page starts with the first page's knobs and side buttons. */
+/** A new page starts with the first page's knobs, side buttons and accessories. */
 function addPage(name = 'Page', plugin = undefined) {
   const pages = profile().page;
   const keys = {};
-  for (const control of [...KNOBS, 'side1', 'side2']) {
+  for (const control of [...KNOBS, 'side1', 'side2', ...accessoryNames()]) {
     if (pages[0].keys[control]) keys[control] = structuredClone(pages[0].keys[control]);
   }
   const fresh = { name: freeName(name), keys, plugin };
@@ -872,9 +1072,9 @@ function pageTabs() {
 
 function defaultProfile() {
   const list = state.cfg.profile;
-  const marked = list.findIndex((p) => p.default);
+  const marked = list.findIndex((p) => p.default && !p.overlay);
   if (marked >= 0) return marked;
-  return Math.max(0, list.findIndex((p) => !p.exe && !p.title && !p.title_regex));
+  return Math.max(0, list.findIndex((p) => !p.overlay && !p.exe && !p.title && !p.title_regex));
 }
 
 function setDefault(index) {
@@ -906,7 +1106,7 @@ function drawKeysView() {
   const bench = h('div', {
     class: 'bench',
     onclick: (e) => { if (e.target === bench) select(null); },
-  }, head, h('div', { class: 'deck' }), legend());
+  }, head, h('div', { class: 'deck' }), h('div', { class: 'accessories' }), legend());
   $('stage').replaceChildren(bench);
   drawDeck();
 }
@@ -918,7 +1118,7 @@ function drawActions() {
   const groups = ACTION_GROUPS.map(([name, items]) => {
     const rows = items.map((item) => {
       const position = index++;
-      if (item.knob && !hasDials()) return null;
+      if (item.knob && !hasKnobs()) return null;
       if (item.obs && !state.status?.obs?.connected) return null;
       const row = h('button', {
         class: item.hold ? 'action hold' : 'action',
@@ -1798,6 +1998,15 @@ function profileDialog(index) {
     const box = h('input', { type: 'checkbox', checked: target[key] ?? true, onchange: () => { target[key] = box.checked; save(); } });
     return h('label', { class: 'check' }, box, label);
   };
+  const overlay = h('input', {
+    type: 'checkbox', checked: !!target.overlay,
+    onchange: () => {
+      if (overlay.checked) target.overlay = true;
+      else delete target.overlay;
+      save();
+      drawProfiles();
+    },
+  });
   openDialog(
     dialogHead('Profile settings'),
     h('div', { class: 'profile-form' },
@@ -1808,7 +2017,9 @@ function profileDialog(index) {
       text('title_regex', 'Window title matches regex')),
       section('When an app matches',
         flag('on_focus', 'Switch to it automatically while the app has focus'),
-        flag('on_hold', 'Show its first page while holding a focused-app key'))),
+        flag('on_hold', 'Show its first page while holding a focused-app key'),
+        h('label', { class: 'check' }, overlay, 'Add to the profile showing, instead of replacing it'),
+        h('p', { class: 'hint' }, 'Then only the controls set on its first page change while the app has focus, like accessory keys for one app. The deck stays on its own profile.'))),
     dialogFoot(h('button', { class: 'plain primary', onclick: () => $('dialog').close() }, 'Done')),
   );
   $('dialog').classList.add('medium');
@@ -2121,6 +2332,7 @@ function moveProfile(from, to) {
 
 function profileHint(p, index) {
   const rule = p.exe || p.title || p.title_regex;
+  if (p.overlay) return rule ? `Adds to the profile showing, ${rule}` : 'Adds to the profile showing';
   if (index === defaultProfile()) return rule ? `Default, ${rule}` : 'Default';
   return rule || 'Opened by an action';
 }
@@ -2209,6 +2421,13 @@ function drawStatus(status) {
     $('showing').textContent = held ? `Holding ${status.layers.at(-1)}` : `Showing ${status.profile}, ${status.page}`;
   }
   if (status) drawMiniDeck($('live-deck'), status);
+  // An accessory plugged in or out shows or hides its panel, and the knob actions with it.
+  const accessories = JSON.stringify(status?.accessories ?? []);
+  if (accessories !== state.accessories && state.cfg) {
+    state.accessories = accessories;
+    if (state.view === 'keys') drawDeck();
+    drawActions();
+  }
 }
 
 async function start() {
@@ -2242,6 +2461,8 @@ async function start() {
   window.addEventListener('focus', reloadConfig);
   state.version = await invoke('app_version');
   usePlugins(await invoke('get_plugins'));
+  ACCESSORIES = await invoke('accessory_kinds');
+  for (const kind of ACCESSORIES) for (const control of kind.controls) ACCESSORY_CONTROLS.set(control.name, { kind, control });
   await loadDevices();
   await switchDevice(firstDevice());
   if (state.cfg?.check_updates) checkForUpdate();

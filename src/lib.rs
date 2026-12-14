@@ -1,3 +1,4 @@
+pub mod accessory;
 pub mod browser;
 pub mod config;
 pub mod device;

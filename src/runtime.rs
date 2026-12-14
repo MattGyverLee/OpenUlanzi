@@ -1,4 +1,5 @@
 //! The deck loop, shared by the GUI and the headless runner.
+use crate::accessory::Accessories;
 use crate::config::{Action, Config, Display, PluginView, Visual};
 use crate::device::Deck;
 use crate::engine::Engine;
@@ -44,6 +45,8 @@ pub struct Status {
     pub volume: Option<VolumePopup>,
     pub obs: ObsState,
     pub plugins: Vec<PluginState>,
+    /// Kinds of accessory this deck is reading, like `vibekey`.
+    pub accessories: Vec<String>,
     /// Whether the browser extension that finds open tabs is connected.
     pub browser: bool,
 }
@@ -94,6 +97,8 @@ struct App<F> {
     wide_shown: String,
     last_stats: Instant,
     stats: platform::Stats,
+    /// They add controls to this deck's profiles.
+    accessories: Option<Accessories>,
 }
 
 /// What the wide face shows of `now`; when it changes, the face is due again. The digital faces
@@ -138,6 +143,7 @@ impl<F: FnMut(&Status)> App<F> {
             volume: self.volume.clone(),
             obs: self.obs.state(),
             plugins: self.plugins.state(),
+            accessories: self.accessories.as_ref().map(Accessories::connected).unwrap_or_default(),
             browser: browser::connected(),
         };
         if self.published.as_ref() != Some(&status) {
@@ -438,6 +444,14 @@ impl<F: FnMut(&Status)> App<F> {
                 }
                 next = deck.read(0)?;
             }
+            for input in self.accessories.as_ref().map(Accessories::inputs).unwrap_or_default() {
+                self.last_deck_input = Instant::now();
+                if !self.locked {
+                    for action in self.engine.input(input, self.now(), &platform::foreground_window) {
+                        self.run_action(deck, action)?;
+                    }
+                }
+            }
             if last_lock_check.elapsed() >= LOCK_CHECK {
                 last_lock_check = Instant::now();
                 self.check_lock(deck)?;
@@ -498,6 +512,7 @@ pub fn run(
         wide_shown: String::new(),
         last_stats: Instant::now(),
         stats: platform::Stats::default(),
+        accessories: None,
     };
     let mut reported = false;
     loop {
@@ -505,6 +520,7 @@ pub fn run(
             Ok(mut deck) => {
                 println!("deck connected");
                 reported = false;
+                app.accessories.get_or_insert_with(Accessories::start);
                 if let Err(e) = app.session(&mut deck) {
                     eprintln!("deck lost: {e:#}");
                 }

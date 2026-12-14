@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+use openulanzi::accessory;
 use openulanzi::config::{Binding, Config, Model, PluginView, Visual};
 use openulanzi::device;
 use openulanzi::runtime::{self, Status, VolumePopup};
@@ -252,6 +253,12 @@ fn app_icon(exe: String) -> Result<tauri::ipc::Response, String> {
     platform::app_icon_png(&exe).map(tauri::ipc::Response::new).ok_or_else(|| "no icon".to_string())
 }
 
+/// The accessories OpenUlanzi knows, so the editor can draw them.
+#[tauri::command]
+fn accessory_kinds() -> Vec<accessory::KindInfo> {
+    accessory::kinds()
+}
+
 #[tauri::command]
 fn icon_library() -> Vec<(&'static str, &'static str)> {
     let mut icons: Vec<_> = render::library().iter().map(|(n, s)| (*n, *s)).collect();
@@ -454,7 +461,7 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)))
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![app_version, keyboard, check_update, install_update, open_release_notes, list_devices, forget_device, get_config, save_config, get_status, get_plugins, plugin_settings, plugin_look, open_plugins_folder, store_catalog, store_local, store_install, store_remove, open_repo, restart_app, render, picture, pick_file, icon_library, app_icon])
+        .invoke_handler(tauri::generate_handler![app_version, keyboard, check_update, install_update, open_release_notes, list_devices, forget_device, get_config, save_config, get_status, get_plugins, plugin_settings, plugin_look, open_plugins_folder, store_catalog, store_local, store_install, store_remove, open_repo, restart_app, render, picture, pick_file, icon_library, app_icon, accessory_kinds])
         .on_window_event(|window, event| {
             // Closing keeps the deck running; Quit in the tray ends it.
             if let (WindowEvent::CloseRequested { api, .. }, "main") = (event, window.label()) {

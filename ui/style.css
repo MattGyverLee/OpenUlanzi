@@ -151,6 +151,57 @@ body.no-panels { grid-template-columns: 232px minmax(0, 1fr); }
 /* Knobs and side buttons belong to the page a folder was opened from. */
 .deck.folder .side, .deck.folder .knob-slot { opacity: .3; pointer-events: none; }
 
+/* Accessories sit under the deck, side by side when they fit, each drawn like the hardware. */
+.accessories { display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 16px; width: 100%; }
+.accessories:empty { display: none; }
+.accessory {
+  display: flex; flex-direction: column; gap: 10px; padding: 12px 16px 14px; border-radius: 16px; background: var(--body);
+  box-shadow: inset 0 1px 0 #363a40, 0 2px 0 #0f1113, 0 16px 30px -14px rgba(8, 20, 26, .8);
+}
+.accessory-body { display: grid; gap: 10px; align-items: center; justify-items: stretch; }
+.accessory .side { min-width: 88px; padding-inline: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.accessory .knob-slot { align-self: center; }
+.accessory .knob { width: 72px; }
+.accessories.folder .side, .accessories.folder .knob-slot, .accessories.folder .pill { opacity: .3; pointer-events: none; }
+.accessory { position: relative; max-width: 100%; }
+/* The devices a profile sets come first; one it leaves alone waits below, dimmed, until woken up. */
+.bench > .bench-head { order: 0; }
+.bench > .deck { order: 1; }
+.bench > .accessories { order: 2; }
+.bench > .deck.dormant { order: 3; }
+.bench > .legend { order: 4; }
+.deck { position: relative; }
+.dormant > :not(.wake):not(.device-head) { opacity: .28; filter: grayscale(.7); pointer-events: none; }
+/* Each device's name and its On/Off switch for the profile; the switch stays usable when dimmed. */
+.device-head { position: relative; z-index: 3; display: flex; gap: 8px; align-items: center; color: #a3aaaf; font-size: 12px; font-weight: 600; }
+.deck > .device-head { grid-column: 1 / -1; margin: -8px 0 2px; }
+.device-name { margin-right: auto; }
+.device-head .accessory-state { order: 1; font-weight: 400; opacity: .75; }
+.switch { order: 2; display: inline-flex; gap: 6px; align-items: center; padding: 2px 9px 2px 3px; border-radius: 999px; background: #2b2e33; color: #a3aaaf; font-size: 11px; font-weight: 600; }
+.switch-knob { width: 14px; height: 14px; border-radius: 50%; background: #6b7178; }
+.switch[aria-checked="true"] { background: rgba(78, 161, 255, .18); color: #d7e9ff; }
+.switch[aria-checked="true"] .switch-knob { background: var(--signal); }
+.wake { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; gap: 8px; align-items: center; justify-content: center; text-align: center; }
+.wake p { padding: 4px 10px; border-radius: 8px; background: rgba(23, 24, 28, .88); color: #c9ced2; font-size: 12px; }
+.wake button { display: inline-flex; gap: 6px; align-items: center; padding: 7px 14px; border-radius: 999px; background: var(--on-mat); color: var(--ink); font-weight: 600; }
+.wake button .glyph { width: 16px; height: 16px; }
+.accessory-drawing { position: relative; max-width: 100%; }
+.accessory-drawing > svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.accessory-drawing .pins line { stroke: #8b9299; stroke-width: 1.5; }
+.accessory-drawing .pins circle { fill: var(--body); stroke: #c9ced2; stroke-width: 1.5; }
+/* A control's label, pinned to it like Studio's callouts. */
+.pill {
+  position: absolute; display: flex; gap: 6px; align-items: center; padding: 0 10px; min-width: 0;
+  border: 1px solid #7d838a; border-radius: 9px; background: #4a4e54; color: #f2f4f5; font-size: 12px; text-align: left;
+}
+.pill.empty { background: #33363b; border-color: #565b61; color: #9aa1a7; }
+.pill .marks { position: static; order: -1; flex: none; filter: none; }
+.pill .mark:not(.on) { display: none; }
+.pill .pill-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (hover: hover) and (pointer: fine) {
+  .pill:hover { border-color: #c9ced2; }
+}
+
 /* Two panels: settings for the selected control beside the deck, then the action list to drag from */
 .actions { min-height: 0; overflow-y: auto; padding: 0 8px 12px; border-left: 1px solid var(--line); }
 .actions .hint { margin: 4px 8px; }

@@ -1,5 +1,5 @@
 //! TOML profile. See `examples/default.toml`.
-use crate::{platform, protocol::WIDE};
+use crate::{accessory, platform, protocol::WIDE};
 use anyhow::{anyhow, bail, Context, Result};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -485,6 +485,16 @@ pub struct Profile {
     /// Used by keys that hold "the page of the focused app".
     #[serde(default = "default_true")]
     pub on_hold: bool,
+    /// Adds to whatever profile is showing while its app has focus, instead of replacing it: the
+    /// controls its first page sets win, everything else stays. For accessories that follow an app
+    /// the deck doesn't.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub overlay: bool,
+    /// Devices this profile leaves off: `deck`, or an accessory like `vibekey`. Their settings here
+    /// are kept but ignored, so the device does nothing, or in an overlay the profile underneath
+    /// keeps it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled: Vec<String>,
     #[serde(default, rename = "page")]
     pub pages: Vec<Page>,
     #[serde(skip)]
@@ -647,7 +657,8 @@ pub struct Config {
     old_rules: Vec<OldRule>,
 }
 
-/// Controls as named in the config: `0`-`12`, `wide`, `side1-2`, `knob1-3`.
+/// Controls as named in the config: `0`-`12`, `wide`, `side1-2`, `knob1-3`, and the accessories'
+/// (`vibekey1`, `dial_knob`, ...).
 pub fn control_index(name: &str) -> Option<u8> {
     match name {
         "wide" => Some(WIDE),
@@ -656,7 +667,7 @@ pub fn control_index(name: &str) -> Option<u8> {
         "knob1" => Some(17),
         "knob2" => Some(18),
         "knob3" => Some(19),
-        n => n.parse().ok().filter(|i| *i < WIDE),
+        n => n.parse().ok().filter(|i| *i < WIDE).or_else(|| accessory::control_index(n)),
     }
 }
 
@@ -792,6 +803,8 @@ impl Config {
                 title_regex: rule.title_regex,
                 on_focus: rule.on_focus,
                 on_hold: rule.on_hold,
+                overlay: false,
+                disabled: Vec::new(),
                 pages: vec![page],
                 regex: None,
             });
@@ -818,6 +831,8 @@ impl Config {
             title_regex: None,
             on_focus: true,
             on_hold: true,
+            overlay: false,
+            disabled: Vec::new(),
             pages,
             regex: None,
         }];
@@ -883,15 +898,18 @@ impl Config {
                     page.keys.insert(index, b);
                 }
             }
+            if let Some(unknown) = profile.disabled.iter().find(|d| !accessory::is_device(d)) {
+                bail!("profile {:?} turns off {unknown:?}, which is not a device", profile.name);
+            }
             profile.regex = profile.title_regex.as_deref().map(Regex::new).transpose()?;
         }
         Ok(self)
     }
 
-    /// The marked profile, or else the first one with no conditions.
+    /// The marked profile, or else the first one with no conditions. Never an overlay.
     pub fn default_profile(&self) -> usize {
-        let marked = self.profiles.iter().position(|p| p.default);
-        marked.or_else(|| self.profiles.iter().position(|p| !p.has_conditions())).unwrap_or(0)
+        let pick = |want: fn(&Profile) -> bool| self.profiles.iter().position(|p| !p.overlay && want(p));
+        pick(|p| p.default).or_else(|| pick(|p| !p.has_conditions())).unwrap_or(0)
     }
 
     pub fn visual(&self, b: &Binding) -> Visual {
@@ -1141,6 +1159,32 @@ mod tests {
         assert_eq!(key.double, Some(Action::Open("https://a.b".into())));
         assert!(Config::parse(&toml::to_string_pretty(&cfg).unwrap()).is_ok());
         assert!(Config::parse(&format!("{page}action={{open={{target='x',tab=true}}}}")).is_err());
+    }
+
+    #[test]
+    fn a_profile_can_turn_devices_off() {
+        let text = "[[profile]]\nname='p'\ndisabled=['vibekey','deck']\n[[profile.page]]\nname='a'";
+        let cfg = Config::parse(text).unwrap();
+        assert_eq!(cfg.profiles[0].disabled, ["vibekey", "deck"]);
+        assert!(Config::parse(&toml::to_string_pretty(&cfg).unwrap()).is_ok());
+        assert!(Config::parse(&text.replace("vibekey", "vibekye")).is_err());
+    }
+
+    #[test]
+    fn an_overlay_is_never_the_default() {
+        let text = "[[profile]]\nname='vibe'\noverlay=true\n[[profile.page]]\nname='a'\n[[profile]]\nname='d'\n[[profile.page]]\nname='a'";
+        let cfg = Config::parse(text).unwrap();
+        assert_eq!(cfg.default_profile(), 1);
+        assert!(toml::to_string_pretty(&cfg).unwrap().contains("overlay = true"));
+    }
+
+    #[test]
+    fn accessory_controls_are_named_like_the_decks() {
+        let text = "[[profile]]\nname='p'\n[[profile.page]]\nname='a'\n[profile.page.keys.vibekey1]\naction={hotkey='f13'}\n[profile.page.keys.dial_knob]\nleft={scroll_up=1}";
+        let keys = &Config::parse(text).unwrap().profiles[0].pages[0].keys;
+        assert_eq!(keys[&accessory::control_index("vibekey1").unwrap()].action, Some(Action::Hotkey(Hotkey::Keys("f13".into()))));
+        assert_eq!(keys[&accessory::control_index("dial_knob").unwrap()].left, Some(Action::ScrollUp(1)));
+        assert!(Config::parse(&text.replace("dial_knob", "dial99")).is_err());
     }
 
     #[test]

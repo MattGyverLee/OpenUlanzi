@@ -43,7 +43,7 @@ fn is_deck(path: &str) -> bool {
 
 /// Device paths from Windows' own list. This opens nothing, so it sends nothing to any device:
 /// hidapi's scan asks every HID device for its strings, which can restart keyboards when repeated.
-fn hid_paths() -> Result<Vec<String>> {
+pub(crate) fn hid_paths() -> Result<Vec<String>> {
     unsafe {
         let guid = HidD_GetHidGuid();
         let mut size = 0;
@@ -100,7 +100,7 @@ fn connected() -> Result<Vec<(String, String)>> {
 
 /// hidapi can only open a device through a context, and creating one scans every HID device, with
 /// no working way to turn that off on Windows. So there is one context, made once.
-fn context() -> Result<&'static Mutex<HidApi>> {
+pub(crate) fn context() -> Result<&'static Mutex<HidApi>> {
     static CONTEXT: OnceLock<Mutex<HidApi>> = OnceLock::new();
     if let Some(context) = CONTEXT.get() {
         return Ok(context);
