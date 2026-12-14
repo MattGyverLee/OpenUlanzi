@@ -78,9 +78,9 @@ fn device_label(dir: &Path, id: &str) -> String {
     if tail.is_empty() { model.to_string() } else { format!("{model} {tail}") }
 }
 
-#[tauri::command]
-fn list_devices(state: State<Shared>) -> Vec<DeviceInfo> {
-    let saved = std::fs::read_dir(&state.dir).into_iter().flatten().flatten();
+/// Decks with a config of their own, plugged in or not.
+fn saved_devices(dir: &Path) -> Vec<String> {
+    let saved = std::fs::read_dir(dir).into_iter().flatten().flatten();
     let mut ids: Vec<String> = saved
         .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().to_string();
@@ -88,6 +88,18 @@ fn list_devices(state: State<Shared>) -> Vec<DeviceInfo> {
         })
         .collect();
     ids.sort();
+    ids
+}
+
+/// The saved deck whose config changed last: the one most likely in use.
+fn latest_device(dir: &Path) -> Option<String> {
+    let modified = |id: &String| config_file(dir, id).ok().and_then(|p| p.metadata().ok()?.modified().ok());
+    saved_devices(dir).into_iter().max_by_key(modified)
+}
+
+#[tauri::command]
+fn list_devices(state: State<Shared>) -> Vec<DeviceInfo> {
+    let mut ids = saved_devices(&state.dir);
     if ids.is_empty() {
         ids.push(String::new());
     }
@@ -409,6 +421,17 @@ fn start_device(handle: &AppHandle, id: String, path: PathBuf, latest: Arc<Atomi
 fn watch_devices(handle: AppHandle) {
     let latest = Arc::new(AtomicU64::new(0));
     let mut started = HashSet::new();
+    // With no deck plugged in, accessories still need a thread and a config to follow. One deck's
+    // is enough, since a deck that is plugged in takes them over.
+    let dir = handle.state::<Shared>().dir.clone();
+    if device::list().unwrap_or_default().is_empty() {
+        if let Some(id) = latest_device(&dir) {
+            if let Ok(path) = config_file(&dir, &id) {
+                started.insert(id.clone());
+                start_device(&handle, id, path, latest.clone());
+            }
+        }
+    }
     loop {
         for id in device::list().unwrap_or_default() {
             // Checked on every scan: a forgotten deck may have been plugged back in.

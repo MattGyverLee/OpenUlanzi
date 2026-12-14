@@ -1,11 +1,11 @@
 //! The deck loop, shared by the GUI and the headless runner.
 use crate::accessory::Accessories;
 use crate::config::{Action, Config, Display, PluginView, Visual};
-use crate::device::Deck;
+use crate::device::{self, Deck};
 use crate::engine::Engine;
 use crate::obs::{Obs, ObsState};
 use crate::plugin::{PluginState, Plugins};
-use crate::protocol::{self, CMD_BRIGHTNESS, CMD_LOCK, CMD_SMALL_WINDOW, CMD_UNLOCK, WIDE};
+use crate::protocol::{self, Input, CMD_BRIGHTNESS, CMD_LOCK, CMD_SMALL_WINDOW, CMD_UNLOCK, WIDE};
 use crate::{browser, platform, render::Renderer};
 use anyhow::Result;
 use serde::Serialize;
@@ -27,6 +27,10 @@ const SLEEP_ECHO: Duration = Duration::from_secs(2);
 const STATS_REFRESH: Duration = Duration::from_secs(2);
 /// Time a bundle gets to land before the next write. The deck sends no reply when it is done.
 const BUNDLE_SETTLE: Duration = Duration::from_millis(300);
+/// How often to try the deck again while it is away.
+const DECK_RETRY: Duration = Duration::from_secs(2);
+/// Between passes while there is no deck, whose reads pace the loop otherwise.
+const DECKLESS_POLL: Duration = Duration::from_millis(10);
 
 /// What the deck is doing, for anyone watching it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -97,7 +101,7 @@ struct App<F> {
     wide_shown: String,
     last_stats: Instant,
     stats: platform::Stats,
-    /// They add controls to this deck's profiles.
+    /// They add controls to this deck's profiles, and work while it is away too.
     accessories: Option<Accessories>,
 }
 
@@ -160,7 +164,8 @@ impl<F: FnMut(&Status)> App<F> {
         Ok(())
     }
 
-    fn run_action(&mut self, deck: &mut Deck, action: Action) -> Result<()> {
+    /// `deck` is None while only accessories are connected; deck commands are then skipped.
+    fn run_action(&mut self, deck: Option<&mut Deck>, action: Action) -> Result<()> {
         // An action failing is the user's to read about, not a reason to drop the deck.
         let outcome = match &action {
             Action::Hotkey(h) => platform::send_hotkey(h.keys(), h.gap()),
@@ -183,7 +188,8 @@ impl<F: FnMut(&Status)> App<F> {
             Action::Open(open) => platform::open(open.target()),
             Action::Brightness(delta) => {
                 self.brightness = (self.brightness as i32 + delta).clamp(0, 100) as u8;
-                return set_brightness(deck, self.brightness);
+                let value = self.brightness;
+                return deck.map_or(Ok(()), |deck| set_brightness(deck, value));
             }
             Action::Text(text) => platform::send_text(text),
             Action::ScrollUp(notches) => platform::scroll(*notches as i32, false),
@@ -376,7 +382,20 @@ impl<F: FnMut(&Status)> App<F> {
         if self.locked { self.engine.cfg.locked_brightness } else { self.brightness }
     }
 
-    fn check_lock(&mut self, deck: &mut Deck) -> Result<()> {
+    fn check_lock(&mut self, deck: Option<&mut Deck>) -> Result<()> {
+        let Some(deck) = deck else {
+            // Without a deck there are no screens to darken, so only a locked PC counts, and the
+            // first press after a while away still does what it says.
+            self.slept_at = None;
+            self.asleep = false;
+            let locked = platform::session_locked();
+            if locked != self.locked {
+                self.locked = locked;
+                self.engine.release_all();
+                let _ = platform::release_held();
+            }
+            return Ok(());
+        };
         let limit = Duration::from_secs(self.engine.cfg.sleep_minutes as u64 * 60);
         let mut pc_idle = platform::idle_time();
         if self.slept_at.is_some_and(|at| sleep_echo(at.elapsed(), pc_idle)) {
@@ -408,18 +427,66 @@ impl<F: FnMut(&Status)> App<F> {
         }
     }
 
-    fn run_steps(&mut self, deck: &mut Deck) -> Result<()> {
+    fn run_steps(&mut self, mut deck: Option<&mut Deck>) -> Result<()> {
         while let Ok((step, blocker)) = self.steps.1.try_recv() {
             // Past the engine, which would drop it while input is blocked and leave keys down.
             if step == Action::ReleaseKeys {
-                self.run_action(deck, step)?;
+                self.run_action(deck.as_deref_mut(), step)?;
                 continue;
             }
             for action in self.engine.perform(step, blocker) {
-                self.run_action(deck, action)?;
+                self.run_action(deck.as_deref_mut(), action)?;
             }
         }
         Ok(())
+    }
+
+    /// A press on the deck or an accessory. While locked it only counts as someone being back.
+    fn handle_input(&mut self, mut deck: Option<&mut Deck>, input: Input) -> Result<()> {
+        self.last_deck_input = Instant::now();
+        if !self.locked {
+            for action in self.engine.input(input, self.now(), &platform::foreground_window) {
+                self.run_action(deck.as_deref_mut(), action)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Until it is time to look for the deck again. Accessories work without it, following the
+    /// focused app's profile as usual, but only while no deck at all is plugged in: one that is
+    /// gets them instead.
+    fn without_deck(&mut self, wait: Duration) {
+        if device::list().unwrap_or_default().is_empty() {
+            self.accessories.get_or_insert_with(Accessories::start);
+        } else {
+            self.accessories = None;
+        }
+        let end = Instant::now() + wait;
+        let mut last_housekeeping = Instant::now();
+        let _ = self.check_lock(None);
+        let mut last_lock_check = Instant::now();
+        while Instant::now() < end {
+            // Errors here are only ever an action's, and those are reported where they happen.
+            for input in self.accessories.as_ref().map(Accessories::inputs).unwrap_or_default() {
+                let _ = self.handle_input(None, input);
+            }
+            if last_lock_check.elapsed() >= LOCK_CHECK {
+                last_lock_check = Instant::now();
+                let _ = self.check_lock(None);
+                self.follow_focus();
+            }
+            let _ = self.run_steps(None);
+            for action in self.engine.tick(self.now(), &platform::foreground_window) {
+                let _ = self.run_action(None, action);
+            }
+            self.sync_plugins();
+            self.publish(false);
+            if self.wake.swap(false, Ordering::Relaxed) || last_housekeeping.elapsed() >= HOUSEKEEPING {
+                last_housekeeping = Instant::now();
+                self.reload_if_changed();
+            }
+            std::thread::sleep(DECKLESS_POLL);
+        }
     }
 
     /// Runs until the deck errors out, which usually means it was unplugged or the PC slept.
@@ -432,34 +499,24 @@ impl<F: FnMut(&Status)> App<F> {
             // Drain everything queued, then paint once: latest state wins, never a backlog.
             let mut next = deck.read(10)?;
             while let Some(input) = next {
-                self.last_deck_input = Instant::now();
                 if self.locked {
                     // The firmware lights the screen again on any press.
                     set_brightness(deck, self.current_brightness())?;
-                } else {
-                    let actions = self.engine.input(input, self.now(), &platform::foreground_window);
-                    for action in actions {
-                        self.run_action(deck, action)?;
-                    }
                 }
+                self.handle_input(Some(&mut *deck), input)?;
                 next = deck.read(0)?;
             }
             for input in self.accessories.as_ref().map(Accessories::inputs).unwrap_or_default() {
-                self.last_deck_input = Instant::now();
-                if !self.locked {
-                    for action in self.engine.input(input, self.now(), &platform::foreground_window) {
-                        self.run_action(deck, action)?;
-                    }
-                }
+                self.handle_input(Some(&mut *deck), input)?;
             }
             if last_lock_check.elapsed() >= LOCK_CHECK {
                 last_lock_check = Instant::now();
-                self.check_lock(deck)?;
+                self.check_lock(Some(&mut *deck))?;
                 self.follow_focus();
             }
-            self.run_steps(deck)?;
+            self.run_steps(Some(&mut *deck))?;
             for action in self.engine.tick(self.now(), &platform::foreground_window) {
-                self.run_action(deck, action)?;
+                self.run_action(Some(&mut *deck), action)?;
             }
             self.sync_plugins();
             self.paint(deck, &mut painted)?;
@@ -520,6 +577,8 @@ pub fn run(
             Ok(mut deck) => {
                 println!("deck connected");
                 reported = false;
+                // Kept from before the deck came, if they were open: a new reader would find them
+                // still claimed by the old one and miss them until its next scan.
                 app.accessories.get_or_insert_with(Accessories::start);
                 if let Err(e) = app.session(&mut deck) {
                     eprintln!("deck lost: {e:#}");
@@ -536,8 +595,7 @@ pub fn run(
             Err(_) => {}
         }
         app.reload_if_changed();
-        app.publish(false);
-        std::thread::sleep(Duration::from_secs(2));
+        app.without_deck(DECK_RETRY);
     }
 }
 
