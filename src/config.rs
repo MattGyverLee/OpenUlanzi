@@ -36,6 +36,9 @@ pub enum Action {
     /// Sent by a sequence with `key_down` steps once its last step has run.
     #[serde(skip)]
     ReleaseKeys,
+    /// Keys that go down with the button and come up with it, for push-to-talk. Only a key's click
+    /// action, and the key then has no double click or hold.
+    HoldKey(String),
     /// Types the text, whatever the keyboard layout.
     Text(String),
     /// Any file, shortcut, script or URL, launched as if double-clicked.
@@ -636,6 +639,8 @@ fn check_action(action: &Action, pages: &[String], profiles: &[String]) -> Resul
         Action::Hotkey(h) if !h.keys().is_empty() => platform::parse_hotkey(h.keys()).map(|_| ()),
         // Only a sequence lets go of the keys at its end, so nothing else may hold them.
         Action::KeyDown(_) | Action::KeyUp(_) => bail!("key_down and key_up only work as steps of a sequence"),
+        // Only a key's release lets go of it; `validated` checks the one slot where that holds.
+        Action::HoldKey(_) => bail!("hold_key only works as a key's click action"),
         Action::OneShot(inner) => check_action(inner, pages, profiles),
         Action::Sequence(list) => list.iter().try_for_each(|a| match a {
             Action::KeyDown(k) | Action::KeyUp(k) if !k.is_empty() => platform::parse_hotkey(k).map(|_| ()),
@@ -818,7 +823,17 @@ impl Config {
                         Some(Action::Show(_)) | None => {}
                         Some(a) => check_action(a, &names, &profiles).context(ctx.clone())?,
                     }
-                    let actions = [&b.action, &b.double, &b.left, &b.right, &b.press_left, &b.press_right];
+                    let mut click = b.action.as_ref();
+                    if let Some(Action::HoldKey(keys)) = click {
+                        if b.double.is_some() || b.hold.is_some() {
+                            bail!("{ctx}: a held key needs the button to itself, without a double click or hold");
+                        }
+                        if !keys.is_empty() {
+                            platform::parse_hotkey(keys).context(ctx.clone())?;
+                        }
+                        click = None;
+                    }
+                    let actions = [click, b.double.as_ref(), b.left.as_ref(), b.right.as_ref(), b.press_left.as_ref(), b.press_right.as_ref()];
                     for a in actions.into_iter().flatten() {
                         check_action(a, &names, &profiles).context(ctx.clone())?;
                     }
@@ -1060,6 +1075,17 @@ mod tests {
         let params = BTreeMap::from([("light".to_string(), "Desk".to_string())]);
         let want = Action::Plugin { id: "gone".into(), action: "go".into(), params };
         assert_eq!(back.profiles[0].pages[0].keys[&0].action, Some(want));
+    }
+
+    #[test]
+    fn a_held_key_is_a_click_action_alone() {
+        let page = "[[profile]]\nname='p'\n[[profile.page]]\nname='a'\n[profile.page.keys.0]\n";
+        let cfg = Config::parse(&format!("{page}action={{hold_key='vk14'}}")).unwrap();
+        assert_eq!(cfg.profiles[0].pages[0].keys[&0].action, Some(Action::HoldKey("vk14".into())));
+        assert!(Config::parse(&toml::to_string_pretty(&cfg).unwrap()).is_ok());
+        for bad in ["action={hold_key='nope'}", "action={hold_key='f13'}\ndouble='back'", "hold={hold_key='f13'}", "action={sequence=[{hold_key='f13'}]}"] {
+            assert!(Config::parse(&format!("{page}{bad}")).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -107,6 +107,8 @@ pub struct Engine {
     focus_rule: Option<usize>,
     /// The profile matching the focused app, whether or not it switches by itself.
     focused: Option<usize>,
+    /// Keys a button holds down until it comes back up, by control.
+    holding: HashMap<u8, String>,
     /// What a folder's fixed key does.
     back: Binding,
     surfaces: Surfaces,
@@ -136,6 +138,7 @@ impl Engine {
             cfg,
             focus_rule: None,
             focused: None,
+            holding: HashMap::new(),
             back: Binding {
                 label: "Back".into(),
                 icon: "ph:arrow-left-bold".into(),
@@ -193,9 +196,11 @@ impl Engine {
         views
     }
 
-    /// Forget physical state: the deck went away, so releases will never arrive.
+    /// Forget physical state: the deck went away, so releases will never arrive. Keys a button was
+    /// holding down are the caller's to let go of.
     pub fn release_all(&mut self) {
         self.held.clear();
+        self.holding.clear();
         self.pending = None;
         self.cancel_one_shot();
         self.switches.clear();
@@ -504,6 +509,13 @@ impl Engine {
             return;
         }
         let Some((binding, owner)) = self.reachable(control) else { return };
+        if let Some(Action::HoldKey(keys)) = &binding.action {
+            if !keys.is_empty() {
+                self.holding.insert(control, keys.clone());
+                self.fire_input(Some(Action::KeyDown(keys.clone())), owner, Some(control), out);
+            }
+            return;
+        }
         let Some(hold) = binding.hold.clone() else {
             return self.click(control, binding, owner, now, out);
         };
@@ -528,6 +540,11 @@ impl Engine {
     }
 
     fn release(&mut self, control: u8, now: u64, out: &mut Vec<Action>) {
+        // Past any block: a key held down must always come back up.
+        if let Some(keys) = self.holding.remove(&control) {
+            out.push(Action::KeyUp(keys));
+            return;
+        }
         if let Some(i) = self.held.iter().position(|h| h.control == control && h.released.is_none()) {
             if self.held[i].active && !self.held[i].timed {
                 self.held[i].released = Some(now);
@@ -804,6 +821,16 @@ mod tests {
         assert_eq!(key(&mut e, 5, true, 200), [Action::Open("five".into())]);
         let turn = Input::Knob { index: 17, gesture: Knob::Left };
         assert_eq!(e.input(turn, 300, &none), [Action::Open("scrub".into())]);
+    }
+
+    #[test]
+    fn a_held_key_goes_down_and_up_with_its_button() {
+        let cfg = "[[profile]]\nname='p'\n[[profile.page]]\nname='a'\n[profile.page.keys.0]\naction={hold_key='vk14'}";
+        let mut e = Engine::new(Config::parse(cfg).unwrap());
+        assert_eq!(key(&mut e, 0, true, 100), [Action::KeyDown("vk14".into())]);
+        e.perform(Action::BlockInput, true);
+        assert_eq!(key(&mut e, 0, false, 900), [Action::KeyUp("vk14".into())], "even while input is blocked");
+        assert!(key(&mut e, 0, true, 1000).is_empty(), "blocked");
     }
 
     #[test]

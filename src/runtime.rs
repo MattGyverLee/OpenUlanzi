@@ -371,6 +371,7 @@ impl<F: FnMut(&Status)> App<F> {
         if locked != self.locked {
             self.locked = locked;
             self.engine.release_all();
+            let _ = platform::release_held(); // a button's release will no longer reach its keys
             deck.command(if locked { CMD_LOCK } else { CMD_UNLOCK }, &[])?;
             set_brightness(deck, self.current_brightness())?;
         }
@@ -490,6 +491,7 @@ pub fn run(
                     eprintln!("deck lost: {e:#}");
                 }
                 app.engine.release_all();
+                let _ = platform::release_held();
                 app.plugin_views.clear();
                 app.plugins.show(app.device.as_deref().unwrap_or_default(), HashSet::new());
             }

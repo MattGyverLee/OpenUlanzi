@@ -33,6 +33,8 @@ const ACTION_GROUPS = [
   ]],
   ['System', [
     { name: 'Hotkey', icon: 'keyboard-bold', apply: (b) => { b.action = { hotkey: '' }; } },
+    // Push-to-talk: the button's release lets go, so it takes the button to itself.
+    { name: 'Hold keys while pressed', icon: 'hand-pointing-bold', press: true, apply: (b) => { b.action = { hold_key: '' }; delete b.double; delete b.hold; } },
     { name: 'Type text', icon: 'text-t-bold', apply: (b) => { b.action = { text: '' }; } },
     { name: 'Open app or file', icon: 'rocket-launch-bold', apply: (b) => { b.action = { open: '' }; } },
     { name: 'Close app', icon: 'x-square-bold', apply: (b) => { b.action = { close: '' }; } },
@@ -534,7 +536,7 @@ function applyPalette(item, target) {
   if (item.wait) return notify('Wait only works inside a sequence.', true);
   if (target !== null && isFixed(target)) return notify(fixedNote(target), true);
   if (target === null) return notify('Select a control first, or drag this onto one.');
-  if (item.hold && isKnob(target)) return notify('Knobs cannot be held, because they only report a click.', true);
+  if ((item.hold || item.press) && isKnob(target)) return notify('Knobs cannot be held, because they only report a click.', true);
   if (item.knob && !isKnob(target)) return notify(`${item.name} goes on a knob.`, true);
   if (item.screen && !hasScreen(target)) return notify(`${item.name} needs a screen.`, true);
   edit(target, (b) => item.apply(b, context));
@@ -1219,7 +1221,7 @@ async function keyboardPicker(current, onSave, options = {}) {
 
 // ---------------------------------------------------------------- inspector
 const ACTION_TYPES = [
-  ['none', 'Nothing'], ['hotkey', 'Hotkey'], ['text', 'Type text'], ['open', 'Open app, file or website'], ['close', 'Close app'],
+  ['none', 'Nothing'], ['hotkey', 'Hotkey'], ['hold_key', 'Hold keys while pressed'], ['text', 'Type text'], ['open', 'Open app, file or website'], ['close', 'Close app'],
   ['page', 'Open page'], ['back', 'Go back'], ['profile', 'Switch profile'], ['next_page', 'Next page'], ['prev_page', 'Previous page'],
   ['scroll_up', 'Scroll up'], ['scroll_down', 'Scroll down'], ['scroll_left', 'Scroll left'], ['scroll_right', 'Scroll right'],
   ['set_look', 'Change look'], ['reset_look', 'Reset look'], ['block_input', 'Block input'], ['unblock_input', 'Unblock input'], ['brightness', 'Change deck brightness'], ['app_volume', 'Change app volume'], ['app_volume_reset', 'Reset app volume'], ['play_sound', 'Play sound file'], ['stop_sound', 'Stop sound'],
@@ -1259,6 +1261,7 @@ function fillSlot(item, options, commit, decorate) {
   const result = paletteResult(item);
   if (item.knob || item.screen || item.view) return notify(` cannot go in an action slot. Drop it on a control.`, true);
   if (item.wait && !options.delay) return notify(`${item.name} only works inside a sequence.`, true);
+  if (item.press && !options.press) return notify(`${item.name} only works as what a key or button does when pressed.`, true);
   if (result.hold !== undefined) {
     if (result.hold.show === undefined) return notify('Drag the action to run into this slot.', true);
     if (!options.show) return notify('Showing a page only works in the When held slot.', true);
@@ -1419,7 +1422,7 @@ function actionEditor(label, action, commit, options = {}) {
     const input = h('input', { type: 'text', value: action[key], placeholder, oninput: () => commit({ [key]: input.value }, true) });
     return input;
   };
-  if (type === 'hotkey' || type === 'key_down' || type === 'key_up') {
+  if (type === 'hotkey' || type === 'hold_key' || type === 'key_down' || type === 'key_up') {
     // A hotkey with its own gap is saved as { keys, gap }, otherwise as the plain keys.
     const value = action[type];
     const text = typeof value === 'string' ? value : value.keys;
@@ -1431,6 +1434,7 @@ function actionEditor(label, action, commit, options = {}) {
     }, ...keys));
     if (gapMs !== undefined && gapMs !== KEY_GAP) parts.push(h('p', { class: 'hint' }, `Waits ${gapMs} ms between keys.`));
     if (type === 'key_down') parts.push(h('p', { class: 'hint' }, 'Stays down until a Let go of keys step, or until the sequence ends.'));
+    if (type === 'hold_key') parts.push(h('p', { class: 'hint' }, 'Go down when you press the button and come up when you let go, like push-to-talk.'));
   } else if (type === 'text') {
     parts.push(textField('text', 'Text to type'));
   } else if (type === 'open') {
@@ -1699,7 +1703,7 @@ function drawInspector() {
     );
   } else {
     parts.push(
-      section(b?.hold ? 'When tapped' : 'When pressed', slot('action', '', { decorate: decorator(control) })),
+      section(b?.hold ? 'When tapped' : 'When pressed', slot('action', '', { decorate: decorator(control), press: !b?.double && !b?.hold })),
       section('When double clicked', slot('double', ''), doubleHint),
       section('When held', ...holdSection(control, b)),
     );
