@@ -1953,11 +1953,97 @@ const pluginRows = () => (state.plugins.length
   ? state.plugins.map((p) => h('p', { class: 'hint' }, `${p.name}: ${p.error || (p.running ? 'Running.' : 'Starting…')}`))
   : [h('p', { class: 'hint' }, 'No plugins installed.')]);
 
+/** Plugin store changes wait for a restart, so say so wherever plugins are listed. */
+async function drawPluginRestart() {
+  const local = await invoke('store_local');
+  const pending = Object.keys(local.pending).length;
+  for (const root of document.querySelectorAll('.plugin-restart')) {
+    root.hidden = !pending;
+    root.replaceChildren(
+      h('p', { class: 'hint' }, `${pending === 1 ? 'A plugin change takes' : `${pending} plugin changes take`} effect when OpenUlanzi restarts.`),
+      h('button', {
+        class: 'plain primary',
+        onclick: async () => { await flushSave(); invoke('restart_app').catch((e) => notify(`Could not restart: ${e}`, true)); },
+      }, 'Restart now'));
+  }
+  return local;
+}
+
+function storeRow(listing, local, redraw) {
+  const installed = local.installed[listing.id];
+  const pending = local.pending[listing.id];
+  const act = (command, label) => h('button', {
+    class: command === 'store_install' ? 'plain primary' : 'plain',
+    onclick: async (e) => {
+      e.target.disabled = true;
+      e.target.textContent = command === 'store_install' ? 'Downloading' : label;
+      try {
+        await invoke(command, { id: listing.id });
+      } catch (err) {
+        notify(`${listing.name}: ${err}`, true);
+      }
+      redraw();
+    },
+  }, label);
+  let status;
+  let buttons = [];
+  if (pending === 'install') {
+    status = `Version ${listing.version} installs on restart.`;
+    buttons = [act('store_remove', 'Cancel')];
+  } else if (pending === 'remove') {
+    status = 'Removed on restart.';
+    buttons = [act('store_install', 'Keep')];
+  } else if (!listing.windows) {
+    status = 'Only for macOS.';
+  } else if (installed === undefined) {
+    buttons = [act('store_install', 'Install')];
+  } else if (installed !== listing.version) {
+    status = installed ? `Version ${installed} installed.` : 'Installed by hand.';
+    buttons = [act('store_install', `Update to ${listing.version}`), act('store_remove', 'Remove')];
+  } else {
+    status = 'Installed.';
+    buttons = [act('store_remove', 'Remove')];
+  }
+  return h('article', { class: 'store-item' },
+    h('div', { class: 'store-text' },
+      h('h3', {}, listing.name, h('small', {}, ` ${listing.version}`)),
+      listing.description ? h('p', { class: 'store-description' }, listing.description) : null,
+      h('p', { class: 'hint' },
+        listing.author ? `${listing.author} · ` : '',
+        h('button', { class: 'link', onclick: () => invoke('open_repo', { repo: listing.repo }).catch((e) => notify(String(e), true)) }, listing.repo)),
+      status ? h('p', { class: 'hint' }, status) : null),
+    h('div', { class: 'row' }, ...buttons));
+}
+
+async function storeDialog() {
+  const list = h('div', { class: 'store-list' }, h('p', { class: 'hint' }, 'Loading the store…'));
+  openDialog(dialogHead('Ulanzi Studio plugins'),
+    h('p', {}, 'Plugins for Ulanzi Studio from the Ulanzi Community Store, run in OpenUlanzi through a stand-in for Studio. They need Node.js. Each runs with your full permissions and nobody here has checked it, so only install ones you trust.'),
+    list,
+    h('div', { class: 'plugin-restart', hidden: true }));
+  $('dialog').classList.add('medium');
+  let catalog;
+  try {
+    catalog = await invoke('store_catalog');
+  } catch (e) {
+    return list.replaceChildren(h('p', { class: 'hint' }, `Could not load the store: ${e}`));
+  }
+  const redraw = async () => {
+    const local = await drawPluginRestart();
+    list.replaceChildren(...(catalog.length ? catalog.map((l) => storeRow(l, local, redraw)) : [h('p', { class: 'hint' }, 'The store has no plugins.')]));
+  };
+  redraw();
+}
+
 function pluginSettings() {
+  drawPluginRestart();
   return section('Plugins',
     h('div', { id: 'plugin-list' }, ...pluginRows()),
-    h('p', { class: 'hint' }, 'A plugin is a program that runs with your full permissions, so only add ones you trust. To add one, put its folder in the plugins folder, then quit from the tray and reopen OpenUlanzi.'),
-    h('button', { class: 'plain', onclick: () => invoke('open_plugins_folder').catch((e) => notify(String(e), true)) }, 'Open plugins folder'));
+    h('div', { class: 'plugin-restart', hidden: true }),
+    h('p', { class: 'hint' }, 'A plugin is a program that runs with your full permissions, so only add ones you trust. Add Ulanzi Studio plugins from the store, or put a plugin folder in the plugins folder, then quit from the tray and reopen OpenUlanzi.'),
+    h('div', { class: 'row' },
+      h('button', { class: 'plain primary', onclick: storeDialog }, 'Get Ulanzi Studio plugins'),
+      h('button', { class: 'plain', onclick: () => invoke('open_plugins_folder').catch((e) => notify(String(e), true)) }, 'Open plugins folder')));
 }
 
 function drawSettingsView() {

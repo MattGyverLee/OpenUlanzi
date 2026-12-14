@@ -12,7 +12,9 @@ Plugins are not sandboxed: they run with the user's full permissions. Only insta
 
 ## Installing
 
-Put the plugin's folder in `%APPDATA%\OpenUlanzi\plugins`, then quit from the tray and reopen OpenUlanzi. Settings lists each plugin and any problem starting it. With the headless runner, the `plugins` folder sits next to the config file.
+**Get Ulanzi Studio plugins** in Settings installs plugins written for Ulanzi Studio, from the [Ulanzi Community Store](https://ulanzicommunitystore.narlei.com). See [Ulanzi Studio plugins](#ulanzi-studio-plugins).
+
+To install one by hand, put its folder in `%APPDATA%\OpenUlanzi\plugins`, then quit from the tray and reopen OpenUlanzi. Settings lists each plugin and any problem starting it. With the headless runner, the `plugins` folder sits next to the config file.
 
 ## plugin.toml
 
@@ -142,3 +144,27 @@ It comes from the editor, so the placement may not be on any deck and may never 
 - **Exit when stdin closes.** That is how a plugin learns OpenUlanzi has gone.
 - A plugin that exits is started again after 3 seconds. Keys pressed in between are dropped, not queued, and what it drew is forgotten. The new process gets an `appear` for every instance still on a deck.
 - Handle slow work so that the next line still gets read, or actions will pile up behind it.
+
+## Ulanzi Studio plugins
+
+OpenUlanzi runs most plugins written for Ulanzi Studio through the Studio bridge, [`studio/bridge.mjs`](../studio/bridge.mjs). The bridge is an OpenUlanzi plugin that stands in for Ulanzi Studio. The Studio plugin's main service connects to it over WebSocket as it would to Studio. The bridge passes on presses, and draws what the plugin sends as each key's icon.
+
+**Get Ulanzi Studio plugins** in Settings lists the [Ulanzi Community Store](https://ulanzicommunitystore.narlei.com) catalog. Installing one does this:
+
+1. Downloads the release zip from GitHub, checked against GitHub's SHA-256 when the release has one.
+2. Unpacks the plugin into `studio/` in a new plugin folder, next to a copy of the bridge.
+3. Runs `node bridge.mjs adapt`, which writes `plugin.toml` with one button per key action.
+
+Installs, updates and removals happen the next time OpenUlanzi starts, because a running plugin's files can't be replaced, so Settings offers a restart. An update keeps each button's settings.
+
+Each button has the plugin's own settings page. The bridge serves it and opens it in an Edge app window from the button's settings in the editor. Settings are saved in the plugin folder's `settings.json`, under the button's **Name** field, so give two buttons of the same action different names to keep their settings apart.
+
+What doesn't work yet:
+
+- **Node.js is required.** It runs both the bridge and the plugins.
+- **Mac-only plugins** are listed but can't be installed.
+- **Plugins whose main service is a web page** (`CodePath` ending in `.html`) won't install.
+- **Knob actions** are left out.
+- **Studio-only features** are skipped and logged to `plugin.log`. These are file pickers, pop-up views, toasts, alerts and hotkeys sent by the plugin.
+
+To adapt a Studio plugin by hand, make a folder in the plugins folder and copy the Studio plugin folder into it as `studio`. Copy `bridge.mjs` next to it, then run `node bridge.mjs adapt .` in that folder.

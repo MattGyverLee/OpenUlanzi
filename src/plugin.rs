@@ -2,6 +2,7 @@
 //! and runs as one process, shared by every deck, that talks in JSON lines. See `docs/plugins.md`.
 use crate::config::{control_index, Binding, PluginView, Surfaces, PLUGIN_BUTTON};
 use crate::protocol::WIDE;
+use crate::store;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -16,8 +17,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Bump on a change old plugins can't work with.
-const PROTOCOL: u32 = 1;
-const MANIFEST: &str = "plugin.toml";
+pub const PROTOCOL: u32 = 1;
+pub(crate) const MANIFEST: &str = "plugin.toml";
 const RETRY: Duration = Duration::from_secs(3);
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -52,9 +53,9 @@ pub struct PluginAction {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Manifest {
+pub(crate) struct Manifest {
     protocol: u32,
-    id: String,
+    pub(crate) id: String,
     name: String,
     /// Program and arguments. A program found in the plugin's folder wins over one on the PATH.
     command: Vec<String>,
@@ -136,7 +137,7 @@ pub struct Plugins {
     board: Arc<Mutex<Board>>,
 }
 
-fn read_manifest(path: &Path) -> Result<Manifest> {
+pub(crate) fn read_manifest(path: &Path) -> Result<Manifest> {
     let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     let manifest: Manifest = toml::from_str(&text).context("plugin.toml")?;
     if manifest.protocol != PROTOCOL {
@@ -155,6 +156,7 @@ impl Plugins {
         if let Err(e) = std::fs::create_dir_all(&dir) {
             eprintln!("no plugins folder: {e}");
         }
+        store::apply_staged(&dir);
         let mut folders: Vec<PathBuf> = std::fs::read_dir(&dir)
             .into_iter()
             .flatten()

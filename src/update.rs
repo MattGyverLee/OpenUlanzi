@@ -7,7 +7,7 @@ use std::process::Command;
 use std::time::Duration;
 
 const LATEST: &str = "https://api.github.com/repos/eitchtee/OpenUlanzi/releases/latest";
-const USER_AGENT: &str = concat!("OpenUlanzi/", env!("CARGO_PKG_VERSION"));
+pub(crate) const USER_AGENT: &str = concat!("OpenUlanzi/", env!("CARGO_PKG_VERSION"));
 
 /// How this copy got here, which decides how it updates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -76,7 +76,7 @@ fn parse_release(body: &str, current: &str) -> Result<Option<Update>> {
     }))
 }
 
-fn agent() -> ureq::Agent {
+pub(crate) fn agent() -> ureq::Agent {
     ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(300))).build().into()
 }
 
@@ -86,7 +86,7 @@ pub fn check(current: &str) -> Result<Option<Update>> {
     parse_release(&response.body_mut().read_to_string()?, current)
 }
 
-fn verified(bytes: &[u8], sha256: &str) -> Result<()> {
+pub(crate) fn verified(bytes: &[u8], sha256: &str) -> Result<()> {
     let actual: String = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
     if !actual.eq_ignore_ascii_case(sha256) {
         bail!("the download is damaged: its checksum doesn't match the release");
@@ -94,10 +94,21 @@ fn verified(bytes: &[u8], sha256: &str) -> Result<()> {
     Ok(())
 }
 
-fn download(asset: &Asset, to: &Path) -> Result<()> {
-    let mut response = agent().get(&asset.url).header("User-Agent", USER_AGENT).call().context("downloading")?;
-    let bytes = response.body_mut().with_config().limit(200 * 1024 * 1024).read_to_vec()?;
+/// A download of up to 200 MB.
+pub(crate) fn get(url: &str) -> Result<Vec<u8>> {
+    let mut response = agent().get(url).header("User-Agent", USER_AGENT).call().context("downloading")?;
+    Ok(response.body_mut().with_config().limit(200 * 1024 * 1024).read_to_vec()?)
+}
+
+/// The asset's bytes, once they match its checksum.
+fn fetch(asset: &Asset) -> Result<Vec<u8>> {
+    let bytes = get(&asset.url)?;
     verified(&bytes, &asset.sha256)?;
+    Ok(bytes)
+}
+
+fn download(asset: &Asset, to: &Path) -> Result<()> {
+    let bytes = fetch(asset)?;
     std::fs::write(to, bytes).with_context(|| format!("writing {}", to.display()))
 }
 

@@ -5,10 +5,12 @@ use openulanzi::runtime::{self, Status, VolumePopup};
 use openulanzi::platform;
 use openulanzi::plugin::{PluginState, Plugins};
 use openulanzi::render::{self, Renderer};
+use openulanzi::store::{self, Listing, Local};
 use openulanzi::update::{self, Install, Update};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use std::sync::{Arc, Mutex};
@@ -31,6 +33,8 @@ struct Shared {
     statuses: Mutex<HashMap<String, Status>>,
     update: Mutex<Option<Update>>,
     plugins: Arc<Plugins>,
+    /// The plugin store's catalog, as last fetched.
+    catalog: Mutex<Vec<Listing>>,
 }
 
 /// What the page needs to offer an update.
@@ -191,6 +195,49 @@ fn plugin_look(view: PluginView, state: State<Shared>) -> Option<Binding> {
 #[tauri::command]
 fn open_plugins_folder(state: State<Shared>) -> Result<(), String> {
     platform::open(&state.dir.join("plugins").to_string_lossy()).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command(async)]
+fn store_catalog(state: State<Shared>) -> Result<Vec<Listing>, String> {
+    let listings = store::catalog().map_err(|e| format!("{e:#}"))?;
+    *state.catalog.lock().unwrap() = listings.clone();
+    Ok(listings)
+}
+
+#[tauri::command]
+fn store_local(state: State<Shared>) -> Local {
+    store::local(&state.dir)
+}
+
+#[tauri::command(async)]
+fn store_install(id: String, state: State<Shared>) -> Result<(), String> {
+    let listing = state.catalog.lock().unwrap().iter().find(|l| l.id == id).cloned().ok_or("that plugin is not in the store")?;
+    store::install(&state.dir, &listing).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn store_remove(id: String, state: State<Shared>) -> Result<(), String> {
+    store::remove(&state.dir, &id).map_err(|e| format!("{e:#}"))
+}
+
+/// `repo` comes from the catalog, so it may only name a GitHub repository.
+#[tauri::command]
+fn open_repo(repo: String) -> Result<(), String> {
+    let mut parts = repo.split('/');
+    let part = |p: Option<&str>| p.is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)));
+    if !(part(parts.next()) && part(parts.next()) && parts.next().is_none()) {
+        return Err(format!("{repo:?} is not a GitHub repository"));
+    }
+    platform::open(&format!("https://github.com/{repo}")).map_err(|e| format!("{e:#}"))
+}
+
+/// Starts a new copy, which waits for this one to exit, so plugin changes take effect.
+#[tauri::command]
+fn restart_app(app: AppHandle) -> Result<(), String> {
+    let pid = std::process::id().to_string();
+    Command::new(this_exe()?).args(["--after-update", &pid]).spawn().map_err(|e| e.to_string())?;
+    app.exit(0);
+    Ok(())
 }
 
 #[tauri::command]
@@ -378,7 +425,7 @@ fn watch_devices(handle: AppHandle) {
     }
 }
 
-/// A portable update starts the new exe while the old one is closing.
+/// A portable update or a restart starts the new exe while the old one is closing.
 fn finish_update() {
     let mut args = std::env::args().skip_while(|a| a != "--after-update").skip(1);
     if let Some(pid) = args.next().and_then(|p| p.parse().ok()) {
@@ -400,13 +447,14 @@ fn main() {
             statuses: Mutex::default(),
             update: Mutex::default(),
             plugins: Arc::new(Plugins::load(&dir)),
+            catalog: Mutex::default(),
             dir,
         })
         // Must be first: a second copy would fight over the deck.
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)))
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![app_version, keyboard, check_update, install_update, open_release_notes, list_devices, forget_device, get_config, save_config, get_status, get_plugins, plugin_settings, plugin_look, open_plugins_folder, render, picture, pick_file, icon_library, app_icon])
+        .invoke_handler(tauri::generate_handler![app_version, keyboard, check_update, install_update, open_release_notes, list_devices, forget_device, get_config, save_config, get_status, get_plugins, plugin_settings, plugin_look, open_plugins_folder, store_catalog, store_local, store_install, store_remove, open_repo, restart_app, render, picture, pick_file, icon_library, app_icon])
         .on_window_event(|window, event| {
             // Closing keeps the deck running; Quit in the tray ends it.
             if let (WindowEvent::CloseRequested { api, .. }, "main") = (event, window.label()) {

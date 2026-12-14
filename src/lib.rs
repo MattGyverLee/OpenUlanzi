@@ -8,4 +8,5 @@ pub mod plugin;
 pub mod protocol;
 pub mod render;
 pub mod runtime;
+pub mod store;
 pub mod update;

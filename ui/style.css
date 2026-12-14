@@ -272,6 +272,17 @@ kbd { padding: 1px 7px; border-radius: 4px; background: var(--body); box-shadow:
 .dialog-foot { display: flex; gap: 6px; justify-content: flex-end; margin: 14px -20px -18px; padding: 12px 20px; border-top: 1px solid var(--line); }
 .dialog .form-section:last-of-type { padding-bottom: 0; }
 .kb-options { margin-bottom: 10px; }
+.store-list { max-height: 56vh; overflow-y: auto; }
+.store-item { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; padding: 12px 0; border-top: 1px solid var(--line); }
+.store-item h3 { font-size: 14px; font-weight: 600; }
+.store-item h3 small { color: var(--ink-soft); font-weight: 400; }
+.store-item .hint { max-width: none; }
+.store-description { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; font-size: 13px; }
+.store-text { min-width: 0; }
+.store-text .link { padding: 0; color: var(--ink); text-decoration: underline; }
+.plugin-restart { display: flex; gap: 10px; align-items: center; justify-content: space-between; margin: 10px 0; padding: 10px 12px; border-radius: var(--radius-s); background: var(--card); }
+.plugin-restart[hidden] { display: none; }
+.plugin-restart .hint { margin: 0; }
 .icon-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(56px, 1fr)); gap: 4px; height: 44vh; overflow-y: auto; align-content: start; }
 .icon-choice { display: grid; place-items: center; aspect-ratio: 1; border-radius: var(--radius-s); background: var(--body); color: var(--on-mat); }
 .icon-choice:hover { background: #3b4148; }
