@@ -18,6 +18,9 @@
 #          focus; others = true moves on to other apps that have a profile
 #        | { one_shot = { page = "name" } } returns after the next button press; also takes profile
 #        | { scroll_up = 3 } | { scroll_down = 3 } | { scroll_left = 3 } | { scroll_right = 3 }
+#        | { open = { target = "https://github.com", new_tab = true } } opens a website in a new tab even
+#          with switch_to_open_tab on
+#          { open = "https://open.spotify.com/*" } switches to any Spotify tab, else opens the address before the *
 #        | { hotkey = { keys = "ctrl+shift+f13", gap = 30 } } waits 30 ms between key events (default 10, at most 100)
 #        | { sequence = [..., { delay = 100 }, ...] } | { toggle = [...] } | { random = [...] }
 #          a sequence can also hold keys: { key_down = "ctrl" }, { delay = 50 }, { hotkey = "z" }, { key_up = "ctrl" };
@@ -38,6 +41,8 @@
 
 # name = "Desk deck"
 model = "d200x"  # d200x, or d200h and d200 for keys only. USB cannot tell them apart.
+# switch_to_open_tab = true  # websites switch to a tab already showing them; needs browser-extension/
+# browser = "brave.exe"  # opens websites; left out, the default browser does
 brightness = 80
 locked_brightness = 0
 check_updates = true  # look for new releases on GitHub at startup and once a day

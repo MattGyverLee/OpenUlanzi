@@ -1438,8 +1438,19 @@ function actionEditor(label, action, commit, options = {}) {
   } else if (type === 'text') {
     parts.push(textField('text', 'Text to type'));
   } else if (type === 'open') {
-    parts.push(h('div', { class: 'row' }, textField('open', 'Path, folder, URL or command'), browseButton([], (path) => commit({ open: path }))));
+    // Saved as the plain target, or as { target, new_tab } for a website that skips open tabs.
+    const value = action.open;
+    const target = typeof value === 'string' ? value : value.target;
+    const newTab = typeof value !== 'string' && value.new_tab;
+    const shape = (t, fresh) => ({ open: fresh ? { target: t, new_tab: true } : t });
+    const input = h('input', { type: 'text', value: target, placeholder: 'Path, folder, URL or command', oninput: () => commit(shape(input.value, newTab), true) });
+    parts.push(h('div', { class: 'row' }, input, browseButton([], (path) => commit(shape(path, false)))));
     parts.push(h('p', { class: 'hint' }, 'Works like the Run dialog: notepad file.txt, ms-settings:, or shell:AppsFolder\<app id> for Store apps. Quote a path with spaces to give it arguments.'));
+    if (state.cfg.switch_to_open_tab && /^\s*https?:\/\//i.test(target)) {
+      const box = h('input', { type: 'checkbox', checked: newTab, onchange: () => commit(shape(input.value, box.checked)) });
+      parts.push(h('label', { class: 'check' }, box, 'Always open a new tab, even when one already shows this website'));
+      if (!newTab) parts.push(h('p', { class: 'hint' }, 'End the address with * to switch to any tab on that site past that point, like https://open.spotify.com/*.'));
+    }
   } else if (type === 'close') {
     parts.push(textField('close', 'Program, like notepad.exe'));
     parts.push(h('p', { class: 'hint' }, 'Leave it empty to close the focused window.'));
@@ -1887,6 +1898,30 @@ function obsSettings() {
     text('password', 'Server password', 'password', 'Kept as plain text in this deck\'s config file.'));
 }
 
+const browserStateText = () => (state.status?.browser
+  ? 'The browser extension is connected.'
+  : 'The browser extension is not connected. Without it, websites open in a new tab as usual.');
+
+const BROWSERS = [['', 'Default browser'], ['brave.exe', 'Brave'], ['chrome.exe', 'Google Chrome'], ['msedge.exe', 'Microsoft Edge'],
+  ['vivaldi.exe', 'Vivaldi'], ['opera.exe', 'Opera'], ['firefox.exe', 'Firefox']];
+
+function browserSettings() {
+  const cfg = state.cfg;
+  const current = cfg.browser ?? '';
+  const known = BROWSERS.some(([exe]) => exe === current) ? BROWSERS : [...BROWSERS, [current, current]];
+  const browser = h('select', { onchange: () => { cfg.browser = browser.value || undefined; save(); } },
+    ...known.map(([value, text]) => h('option', { value, selected: value === current }, text)));
+  const input = h('input', {
+    type: 'checkbox', checked: cfg.switch_to_open_tab,
+    onchange: () => { cfg.switch_to_open_tab = input.checked; save(); },
+  });
+  return section('Websites',
+    field('Open websites in', browser, 'For keys that open a web address. Files and apps still open the usual way.'),
+    h('p', { id: 'browser-state', class: 'hint section-note' }, browserStateText()),
+    h('label', { class: 'check' }, input, 'Switch to a tab already showing the website'),
+    h('p', { class: 'hint' }, 'Needs the OpenUlanzi tabs extension, in the browser-extension folder of the source: in Brave, Chrome or Edge, open the extensions page, turn on Developer mode, choose Load unpacked and pick that folder. Not for Firefox. Private windows are never looked at. A key can still insist on a new tab.'));
+}
+
 const pluginRows = () => (state.plugins.length
   ? state.plugins.map((p) => h('p', { class: 'hint' }, `${p.name}: ${p.error || (p.running ? 'Running.' : 'Starting…')}`))
   : [h('p', { class: 'hint' }, 'No plugins installed.')]);
@@ -1954,6 +1989,7 @@ function drawSettingsView() {
       color('background', 'Default key background'),
       field('Label position', labelPosition, 'Move labels up if the bottom of the keys is hard to see from where you sit.')),
     obsSettings(),
+    browserSettings(),
     pluginSettings(),
     updateSettings()));
 }
@@ -2033,6 +2069,7 @@ function draw() {
 
 function drawStatus(status) {
   state.status = status;
+  if ($('browser-state')) $('browser-state').textContent = browserStateText();
   const obs = JSON.stringify(status?.obs ?? null);
   if (obs !== state.obs && state.cfg) {
     state.obs = obs;

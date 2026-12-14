@@ -40,9 +40,11 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{SHDefExtractIconW, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyIcon, GetForegroundWindow, GetIconInfo, GetWindowTextW, GetWindowThreadProcessId, PostMessageW, ShowWindow,
-    HICON, ICONINFO, SW_HIDE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WHEEL_DELTA, WM_CLOSE,
+    DestroyIcon, EnumWindows, GetForegroundWindow, GetIconInfo, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, PostMessageW, SetForegroundWindow, ShowWindow, HICON, ICONINFO, SW_HIDE, SW_RESTORE,
+    SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WHEEL_DELTA, WM_CLOSE,
 };
+use windows::core::BOOL;
 
 #[derive(Debug, Clone)]
 pub struct Window {
@@ -274,6 +276,67 @@ pub fn open(target: &str) -> Result<()> {
         bail!("could not open {target:?} (code {})", result.0 as usize);
     }
     Ok(())
+}
+
+/// A website in `browser`, an exe like `brave.exe`, or in the default browser when that's empty.
+pub fn open_web(url: &str, browser: &str) -> Result<()> {
+    if browser.is_empty() {
+        return open(url);
+    }
+    open(&format!("\"{browser}\" \"{}\"", url.trim()))
+}
+
+/// Browsers the tab extension runs in, for when the default browser is the one in use.
+const CHROMIUM_BROWSERS: [&str; 5] = ["brave.exe", "chrome.exe", "msedge.exe", "vivaldi.exe", "opera.exe"];
+
+fn window_title(hwnd: HWND) -> String {
+    let mut title = [0u16; 512];
+    let len = unsafe { GetWindowTextW(hwnd, &mut title) } as usize;
+    String::from_utf16_lossy(&title[..len])
+}
+
+fn window_exe(hwnd: HWND) -> Option<String> {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    let path = process_path(pid)?;
+    Some(Path::new(&path).file_name()?.to_string_lossy().to_lowercase())
+}
+
+/// Brings up the browser window showing a tab titled `title`, which the tab extension just made the
+/// window's current tab. Windows only lets the program that last got input take the foreground, and
+/// a deck press is no input, so an unassigned key goes by first, as AutoHotkey does. A window whose
+/// title is shared with another, such as a private window on the same page, is left alone.
+pub fn raise_browser(title: &str, browser: &str) {
+    let prefix = format!("{title} - ");
+    let browser = browser.to_lowercase();
+    let deadline = std::time::Instant::now() + Duration::from_millis(500);
+    while std::time::Instant::now() < deadline {
+        let mut found: Vec<HWND> = Vec::new();
+        unsafe extern "system" fn each(hwnd: HWND, found: LPARAM) -> BOOL {
+            unsafe { (*(found.0 as *mut Vec<HWND>)).push(hwnd) };
+            true.into()
+        }
+        let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut found as *mut _ as isize)) };
+        let showing: Vec<HWND> = found
+            .into_iter()
+            .filter(|&hwnd| unsafe { IsWindowVisible(hwnd) }.as_bool() && window_title(hwnd).starts_with(&prefix))
+            .filter(|&hwnd| {
+                window_exe(hwnd).is_some_and(|exe| if browser.is_empty() { CHROMIUM_BROWSERS.contains(&exe.as_str()) } else { exe == browser })
+            })
+            .collect();
+        match showing[..] {
+            [hwnd] => unsafe {
+                if IsIconic(hwnd).as_bool() {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                }
+                SendInput(&[key_input(0xE8, false), key_input(0xE8, true)], size_of::<INPUT>() as i32);
+                let _ = SetForegroundWindow(hwnd);
+                return;
+            },
+            [] => std::thread::sleep(Duration::from_millis(30)),
+            _ => return,
+        }
+    }
 }
 
 fn split_command(command: &str, exists: impl Fn(&str) -> bool) -> (&str, &str) {

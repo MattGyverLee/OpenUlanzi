@@ -42,7 +42,7 @@ pub enum Action {
     /// Types the text, whatever the keyboard layout.
     Text(String),
     /// Any file, shortcut, script or URL, launched as if double-clicked.
-    Open(String),
+    Open(Open),
     /// Closes a program by exe name, or the focused window when empty.
     Close(String),
     /// Opens a page of the same profile like a folder: `back` returns from it.
@@ -163,6 +163,42 @@ impl Hotkey {
             Hotkey::Keys(_) => platform::KEY_GAP,
             Hotkey::Paced(p) => p.gap,
         }
+    }
+}
+
+/// `"https://github.com"`, or `{ target = "https://github.com", new_tab = true }` to open a URL
+/// again even when a browser tab already shows it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Open {
+    Target(String),
+    Options(OpenOptions),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenOptions {
+    pub target: String,
+    #[serde(default)]
+    pub new_tab: bool,
+}
+
+impl Open {
+    pub fn target(&self) -> &str {
+        match self {
+            Open::Target(target) | Open::Options(OpenOptions { target, .. }) => target,
+        }
+    }
+
+    /// Whether this may switch to a tab already showing the URL, when the config allows that.
+    pub fn may_switch(&self) -> bool {
+        !matches!(self, Open::Options(OpenOptions { new_tab: true, .. }))
+    }
+}
+
+impl From<&str> for Open {
+    fn from(target: &str) -> Self {
+        Open::Target(target.into())
     }
 }
 
@@ -565,6 +601,13 @@ pub struct Config {
     /// Look for new releases on GitHub at startup and once a day.
     #[serde(default = "default_true")]
     pub check_updates: bool,
+    /// Websites switch to a browser tab already showing them, through the companion extension.
+    /// Keys can opt out with `new_tab`.
+    #[serde(default)]
+    pub switch_to_open_tab: bool,
+    /// The exe that opens websites, like `brave.exe`. Empty is the default browser.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub browser: String,
     /// Turn the deck off after this long without keyboard or mouse input. 0 keeps it on.
     #[serde(default)]
     pub sleep_minutes: u32,
@@ -1086,6 +1129,18 @@ mod tests {
         for bad in ["action={hold_key='nope'}", "action={hold_key='f13'}\ndouble='back'", "hold={hold_key='f13'}", "action={sequence=[{hold_key='f13'}]}"] {
             assert!(Config::parse(&format!("{page}{bad}")).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn an_open_action_can_insist_on_a_new_tab() {
+        let page = "[[profile]]\nname='p'\n[[profile.page]]\nname='a'\n[profile.page.keys.0]\n";
+        let cfg = Config::parse(&format!("{page}action={{open={{target='https://a.b',new_tab=true}}}}\ndouble={{open='https://a.b'}}")).unwrap();
+        let key = &cfg.profiles[0].pages[0].keys[&0];
+        let Some(Action::Open(fresh)) = &key.action else { panic!("{:?}", key.action) };
+        assert_eq!((fresh.target(), fresh.may_switch()), ("https://a.b", false));
+        assert_eq!(key.double, Some(Action::Open("https://a.b".into())));
+        assert!(Config::parse(&toml::to_string_pretty(&cfg).unwrap()).is_ok());
+        assert!(Config::parse(&format!("{page}action={{open={{target='x',tab=true}}}}")).is_err());
     }
 
     #[test]

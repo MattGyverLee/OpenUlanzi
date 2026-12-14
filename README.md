@@ -12,6 +12,7 @@ An open configurator for Ulanzi stream decks, for people who want more than Ulan
 - **Hold to show a page.** Any key or side button can be a modifier, including one that shows the page for the focused app.
 - **One-shot switching.** Open a page, press one button, and land back where you started.
 - **Plenty of actions.** Hotkeys with any key code, text, apps, websites, media, scrolling, per-app volume, sounds, sequences, toggles and random picks.
+- **Back to the tab you have.** With the small [browser extension](browser-extension/README.md), a website key in Brave, Chrome or Edge switches to the tab already showing it instead of opening another.
 - **OBS Studio control.** Record, stream, switch scenes, toggle sources and filters, mix audio and more, through OBS's built-in WebSocket server. The actions appear while OBS is connected.
 - **Plugins.** Add actions, live buttons and whole pages with a small program in any language. See [writing a plugin](docs/plugins.md).
 - **Over 3,000 built-in icons.** The Phosphor bold and filled sets, or your own SVG and PNG files.

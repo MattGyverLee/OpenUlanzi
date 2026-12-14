@@ -5,7 +5,7 @@ use crate::engine::Engine;
 use crate::obs::{Obs, ObsState};
 use crate::plugin::{PluginState, Plugins};
 use crate::protocol::{self, CMD_BRIGHTNESS, CMD_LOCK, CMD_SMALL_WINDOW, CMD_UNLOCK, WIDE};
-use crate::{platform, render::Renderer};
+use crate::{browser, platform, render::Renderer};
 use anyhow::Result;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -44,6 +44,8 @@ pub struct Status {
     pub volume: Option<VolumePopup>,
     pub obs: ObsState,
     pub plugins: Vec<PluginState>,
+    /// Whether the browser extension that finds open tabs is connected.
+    pub browser: bool,
 }
 
 /// The latest app volume change, for the on-screen popup.
@@ -136,6 +138,7 @@ impl<F: FnMut(&Status)> App<F> {
             volume: self.volume.clone(),
             obs: self.obs.state(),
             plugins: self.plugins.state(),
+            browser: browser::connected(),
         };
         if self.published.as_ref() != Some(&status) {
             (self.on_status)(&status);
@@ -158,7 +161,20 @@ impl<F: FnMut(&Status)> App<F> {
             Action::KeyDown(keys) => platform::key_down(keys),
             Action::KeyUp(keys) => platform::key_up(keys),
             Action::ReleaseKeys => platform::release_held(),
-            Action::Open(target) => platform::open(target),
+            Action::Open(open) if browser::is_web(open.target()) => {
+                let (target, cfg) = (open.target(), &self.engine.cfg);
+                let tab = if cfg.switch_to_open_tab && open.may_switch() { browser::switch_to(target) } else { None };
+                match tab {
+                    Some(title) => {
+                        // Waits for the window's title to follow the tab, so not on the deck's thread.
+                        let browser = cfg.browser.clone();
+                        std::thread::spawn(move || platform::raise_browser(&title, &browser));
+                        Ok(())
+                    }
+                    None => platform::open_web(browser::address(target), &cfg.browser),
+                }
+            }
+            Action::Open(open) => platform::open(open.target()),
             Action::Brightness(delta) => {
                 self.brightness = (self.brightness as i32 + delta).clamp(0, 100) as u8;
                 return set_brightness(deck, self.brightness);
@@ -453,6 +469,8 @@ pub fn run(
 ) -> Result<()> {
     let cfg = Config::load(&path)?;
     platform::watch_display();
+    // Always on, so the extension is already connected by the time the setting is switched on.
+    browser::listen();
     let mut app = App {
         device,
         modified: modified(&path),
