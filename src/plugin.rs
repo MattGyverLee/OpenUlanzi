@@ -45,6 +45,9 @@ pub struct PluginAction {
     pub icon: String,
     #[serde(default)]
     pub fields: Vec<PluginField>,
+    /// The plugin has its own settings window, which the editor offers to open.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settings: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -107,6 +110,8 @@ enum Job {
     Run { action: String, params: BTreeMap<String, String> },
     /// The views on the decks changed.
     Sync,
+    /// Open the plugin's own settings for a page or button.
+    Configure(PluginView),
     /// The process with this number ended.
     Exited(u64),
 }
@@ -207,6 +212,16 @@ impl Plugins {
         }
     }
 
+    /// Asks a plugin to open its settings window for a placement, on the deck or not.
+    pub fn configure(&self, view: PluginView) {
+        match self.hosts.iter().find(|h| h.state.lock().unwrap().id == view.id) {
+            Some(host) => {
+                let _ = host.jobs.send(Job::Configure(view));
+            }
+            None => eprintln!("plugin settings skipped: {} is not installed", view.id),
+        }
+    }
+
     /// What plugins draw, if it changed since `seen`.
     pub fn surfaces(&self, seen: &mut u64) -> Option<Surfaces> {
         let board = self.board.lock().unwrap();
@@ -214,6 +229,11 @@ impl Plugins {
             *seen = board.generation;
             board.surfaces.clone()
         })
+    }
+
+    /// What a button placement drew last, which is what the deck shows instead of its config.
+    pub fn drawn(&self, view: &PluginView) -> Option<Binding> {
+        self.board.lock().unwrap().surfaces.get(&view.instance())?.get(&PLUGIN_BUTTON).cloned()
     }
 
     pub fn state(&self) -> Vec<PluginState> {
@@ -303,7 +323,7 @@ fn forget_for(wait: Duration, inbox: &Receiver<Job>) -> bool {
         // Running it later would surprise whoever pressed the key long ago.
         match inbox.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(Job::Run { action, .. }) => eprintln!("plugin action skipped while stopped: {action}"),
-            Ok(Job::Exited(_) | Job::Sync) => {} // a new process hears about every view anyway
+            Ok(Job::Exited(_) | Job::Sync | Job::Configure(_)) => {} // a new process hears about every view anyway
             Err(RecvTimeoutError::Timeout) => return true,
             Err(RecvTimeoutError::Disconnected) => return false,
         }
@@ -345,6 +365,10 @@ fn worker(launch: Launch, jobs: Sender<Job>, state: Arc<Mutex<PluginState>>, boa
                             alive = writeln!(stdin, "{line}").is_ok();
                         }
                         Ok(Job::Sync) => alive = sync(&id, &mut stdin, &board, &mut told).is_ok(),
+                        Ok(Job::Configure(view)) => {
+                            let line = json!({ "type": "configure", "instance": view.instance(), "view": view.view, "params": view.params });
+                            alive = writeln!(stdin, "{line}").is_ok();
+                        }
                         // An older process ending says nothing about this one.
                         Ok(Job::Exited(n)) if n == number => alive = false,
                         Ok(Job::Exited(_)) => {}
@@ -592,6 +616,39 @@ mod tests {
         plugins.show("deck", HashSet::new());
         wait_until("the clear", || keys(&plugins).is_empty());
         assert!(plugins.board.lock().unwrap().surfaces.is_empty());
+    }
+
+    #[test]
+    fn a_plugin_hears_when_its_settings_are_asked_for() {
+        let dir = folder("configure");
+        let plugin = dir.join("plugins/configure");
+        std::fs::create_dir_all(&plugin).unwrap();
+        let manifest = format!("protocol = 1
+id = 'configure'
+name = 'C'
+{POWERSHELL}
+[[button]]
+id = 'b'
+name = 'B'
+settings = true
+");
+        std::fs::write(plugin.join("plugin.toml"), manifest).unwrap();
+        // Writes what it was asked to configure, so the test can see it arrived whole.
+        let script = r#"
+            while ($null -ne ($line = [Console]::In.ReadLine())) {
+                $m = $line | ConvertFrom-Json
+                if ($m.type -eq 'configure') { Set-Content asked.txt "$($m.instance) $($m.view) $($m.params.name)" }
+            }
+        "#;
+        std::fs::write(plugin.join("main.ps1"), script).unwrap();
+        let plugins = Plugins::load(&dir);
+        assert!(plugins.state()[0].buttons[0].settings);
+        plugins.start();
+        let view = PluginView { id: "configure".into(), view: "b".into(), params: [("name".to_string(), "two".to_string())].into() };
+        let expected = format!("{} b two", view.instance());
+        plugins.configure(view);
+        let asked = || std::fs::read_to_string(plugin.join("asked.txt")).unwrap_or_default().trim().to_string();
+        wait_until("the configure message", || asked() == expected);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-use openulanzi::config::{Config, Model, Visual};
+use openulanzi::config::{Binding, Config, Model, PluginView, Visual};
 use openulanzi::device;
 use openulanzi::runtime::{self, Status, VolumePopup};
 use openulanzi::platform;
@@ -175,6 +175,17 @@ fn get_status(device: String, state: State<Shared>) -> Option<Status> {
 #[tauri::command]
 fn get_plugins(state: State<Shared>) -> Vec<PluginState> {
     state.plugins.state()
+}
+
+#[tauri::command]
+fn plugin_settings(view: PluginView, state: State<Shared>) {
+    state.plugins.configure(view);
+}
+
+/// What a plugin button shows on the deck, so the editor can show the same.
+#[tauri::command]
+fn plugin_look(view: PluginView, state: State<Shared>) -> Option<Binding> {
+    state.plugins.drawn(&view)
 }
 
 #[tauri::command]
@@ -395,7 +406,7 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)))
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![app_version, keyboard, check_update, install_update, open_release_notes, list_devices, forget_device, get_config, save_config, get_status, get_plugins, open_plugins_folder, render, picture, pick_file, icon_library, app_icon])
+        .invoke_handler(tauri::generate_handler![app_version, keyboard, check_update, install_update, open_release_notes, list_devices, forget_device, get_config, save_config, get_status, get_plugins, plugin_settings, plugin_look, open_plugins_folder, render, picture, pick_file, icon_library, app_icon])
         .on_window_event(|window, event| {
             // Closing keeps the deck running; Quit in the tray ends it.
             if let (WindowEvent::CloseRequested { api, .. }, "main") = (event, window.label()) {

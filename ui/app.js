@@ -305,6 +305,7 @@ function visualOf(b, control) {
     image: b?.image ?? '',
     image_crop: b?.image_crop ?? null,
     icon_crop: b?.icon_crop ?? null,
+    svg: b?.svg ?? '',
     display,
     big: display === 'page_indicator' ? '1/2' : '',
   };
@@ -577,12 +578,33 @@ function addMarks(el, b, states) {
   if (active.length) el.title = active.map(([, name]) => name).join(', ');
 }
 
+/** What plugin buttons draw, by placement, as the deck shows them. */
+const DRAWN = new Map();
+
+/** Asks for the drawings of this page's plugin buttons, and redraws the deck if any changed. */
+async function refreshDrawings() {
+  let changed = false;
+  for (const control of [...KEYS, 'wide']) {
+    const view = binding(control)?.plugin;
+    if (!view) continue;
+    const key = JSON.stringify(view);
+    const look = await invoke('plugin_look', { view }).catch(() => null);
+    if (JSON.stringify(look) === JSON.stringify(DRAWN.get(key) ?? null)) continue;
+    if (look) DRAWN.set(key, look);
+    else DRAWN.delete(key);
+    changed = true;
+  }
+  if (changed) drawDeck();
+}
+
 function keyButton(control, shown) {
   const locked = isFixed(control);
   const b = isBackKey(control) ? BACK_BINDING : locked ? null : binding(control);
+  // On the deck a plugin's drawing replaces the button's own look, so it does here too.
+  const face = (b?.plugin && DRAWN.get(JSON.stringify(b.plugin))) || b;
   const classes = ['ctl', 'key'];
   if (control === 'wide') classes.push('wide');
-  const display = visualOf(b, control).display;
+  const display = visualOf(face, control).display;
   const firmware = !['image', 'page_indicator'].includes(display);
   if (firmware) classes.push('firmware');
   const el = h('button', {
@@ -593,7 +615,7 @@ function keyButton(control, shown) {
   });
   if (firmware) el.dataset.face = WIDE_DISPLAYS.find(([id]) => id === display)?.[1] ?? '';
   // A firmware face is drawn over the background image alone, as the deck does.
-  const look = firmware ? (b?.image ? { ...visualOf(b, control), label: '', icon: '', display: 'image', big: '' } : null) : visualOf(b, control);
+  const look = firmware ? (face?.image ? { ...visualOf(face, control), label: '', icon: '', display: 'image', big: '' } : null) : visualOf(face, control);
   if (look) {
     // Keep showing the old image until the new one can paint, or the key flashes black.
     if (shown) el.append(shown);
@@ -657,6 +679,7 @@ function drawDeck() {
   deck.replaceChildren(
     ...KEYS.map((c) => keyButton(c, shown.get(c))), keyButton('wide', shown.get('wide')), ...extras,
   );
+  refreshDrawings(); // redraws only on a change, so this settles
 }
 
 function actionLists(action, visit) {
@@ -1317,7 +1340,11 @@ function viewFields(data, commit, hint) {
   const plugin = state.plugins.find((p) => p.id === data.id);
   const item = plugin && [...plugin.pages, ...plugin.buttons].find((v) => v.id === data.view);
   if (!item) return [h('p', { class: 'hint' }, 'This plugin is not installed, so nothing draws here.')];
-  return [h('p', { class: 'hint' }, `${plugin.name}: ${item.name}. ${hint}`), ...fieldsOf(plugin, item, data, commit)];
+  const settings = item.settings ? h('button', {
+    class: 'plain',
+    onclick: () => invoke('plugin_settings', { view: data }).catch((e) => notify(String(e), true)),
+  }, `${plugin.name} settings`) : null;
+  return [h('p', { class: 'hint' }, `${plugin.name}: ${item.name}. ${hint}`), ...fieldsOf(plugin, item, data, commit), settings];
 }
 
 /** The fields of an OBS action, which is `{ obs: 'name' }` or `{ obs: { name: value } }`. */
@@ -2140,6 +2167,7 @@ async function start() {
       drawDevices();
     }
     if (payload.device === state.device) drawStatus(payload);
+    refreshDrawings(); // a plugin may have drawn something new, like pause after play
   });
   listen('devices-changed', async () => {
     await loadDevices();

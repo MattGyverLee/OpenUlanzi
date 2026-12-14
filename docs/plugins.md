@@ -50,6 +50,8 @@ Users add a page with the puzzle button next to the page tabs, and drag a button
 
 A program in the plugin's folder wins over one on the `PATH`, so `["node", "main.js"]` also works if Node is installed.
 
+A page or button with `settings = true` has its own settings window. The editor then shows a button that sends the plugin a `configure` message, described below, and the plugin opens whatever it likes.
+
 Every field is text. `hint`, `default` and `options` are optional. `options` names a list the plugin sends, which the editor offers as a dropdown. Until it has one, as when the plugin isn't running, the user types the value instead.
 
 ## Messages
@@ -118,6 +120,16 @@ To forget everything an instance drew, send:
 ```json
 {"type":"clear","instance":"..."}
 ```
+
+### Settings windows
+
+When the user asks for the settings of a page or button declared with `settings = true`, OpenUlanzi sends:
+
+```json
+{"type":"configure","instance":"com.example.hue/4f2a91c07d3e1b66","view":"light","params":{"light":"Desk"}}
+```
+
+It comes from the editor, so the placement may not be on any deck and may never have had an `appear`.
 
 ### How they behave
 
