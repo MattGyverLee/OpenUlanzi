@@ -320,6 +320,17 @@ impl std::hash::Hash for Crop {
     }
 }
 
+/// Where a key's label sits. A deck mounted high hides the bottom of each key behind the bezel.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LabelPosition {
+    Top,
+    /// Over the icon, outlined so it stays readable.
+    Middle,
+    #[default]
+    Bottom,
+}
+
 impl Crop {
     fn check(&self) -> Result<()> {
         let [x, y, w, h] = self.0;
@@ -335,6 +346,7 @@ impl Crop {
 #[serde(default)]
 pub struct Visual {
     pub label: String,
+    pub label_position: LabelPosition,
     pub icon: String,
     pub color: String,
     pub background: String,
@@ -577,6 +589,8 @@ pub struct Config {
     pub color: String,
     #[serde(default = "default_background")]
     pub background: String,
+    #[serde(default)]
+    pub label_position: LabelPosition,
     #[serde(default)]
     pub obs: ObsSettings,
     #[serde(default, rename = "profile")]
@@ -825,6 +839,7 @@ impl Config {
     pub fn visual(&self, b: &Binding) -> Visual {
         Visual {
             label: b.label.clone(),
+            label_position: self.label_position,
             icon: b.icon.clone(),
             color: b.color.clone().unwrap_or_else(|| self.color.clone()),
             background: b.background.clone().unwrap_or_else(|| self.background.clone()),

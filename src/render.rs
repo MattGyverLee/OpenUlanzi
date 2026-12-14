@@ -1,6 +1,6 @@
 //! Bakes a key's look into a PNG. Icons are `ph:<name>` from the embedded Phosphor set, or `.svg` and
 //! `.png` files; relative paths resolve against the config.
-use crate::config::{Crop, Visual, HOLD_STEPS};
+use crate::config::{Crop, LabelPosition, Visual, HOLD_STEPS};
 use anyhow::{anyhow, Context, Result};
 use resvg::tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
 use resvg::usvg;
@@ -21,6 +21,12 @@ pub fn library() -> &'static HashMap<&'static str, &'static str> {
 }
 const ICON_BOX: f32 = 100.0;
 const MAX_CACHED: usize = 512;
+const LABEL_FONT: &str = r#"font-family="Segoe UI, sans-serif" font-weight="600""#;
+const LABEL_SIZE: f32 = 27.0;
+/// A label shrinks this far, at most, to fit in two lines.
+const LABEL_MIN_SIZE: f32 = 19.0;
+/// Clear of the key's edge and the hold ring, counting the outline round the letters.
+const LABEL_MARGIN: f32 = 15.0;
 
 fn escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
@@ -110,6 +116,41 @@ impl Renderer {
         Ok(())
     }
 
+    fn label_width(&self, line: &str, size: f32) -> f32 {
+        let source = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><text {LABEL_FONT} font-size="{size}">{}</text></svg>"#,
+            escape(line)
+        );
+        usvg::Tree::from_str(&source, &self.options).map_or(0.0, |tree| tree.root().bounding_box().width())
+    }
+
+    /// The label broken at spaces into lines that fit across `room`, and the font size that lets
+    /// it fit in two lines, or as many as the label's own line breaks ask for.
+    fn wrap(&self, label: &str, room: f32) -> (Vec<String>, f32) {
+        let max_lines = label.lines().count().max(2);
+        let mut size = LABEL_SIZE;
+        loop {
+            let mut lines = Vec::new();
+            for paragraph in label.lines() {
+                let mut line = String::new();
+                for word in paragraph.split_whitespace() {
+                    let longer = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+                    if line.is_empty() || self.label_width(&longer, size) <= room {
+                        line = longer;
+                    } else {
+                        lines.push(std::mem::replace(&mut line, word.to_string()));
+                    }
+                }
+                lines.push(line);
+            }
+            let fits = lines.len() <= max_lines && lines.iter().all(|l| self.label_width(l, size) <= room);
+            if fits || size <= LABEL_MIN_SIZE {
+                return (lines, size);
+            }
+            size -= 1.0;
+        }
+    }
+
     /// A plugin's picture, centred and scaled to fit.
     fn plugin_svg(&self, source: &str, canvas: &mut Pixmap) -> Result<()> {
         let tree = usvg::Tree::from_str(source, &self.options)?;
@@ -124,12 +165,31 @@ impl Renderer {
         let width = if wide { WIDE_WIDTH } else { SIZE };
 
         let mut canvas = Pixmap::new(width, SIZE).ok_or_else(|| anyhow!("canvas"))?;
+        let (lines, size) = if v.label.is_empty() { (Vec::new(), LABEL_SIZE) } else { self.wrap(&v.label, width as f32 - 2.0 * LABEL_MARGIN) };
+        let leading = size * 1.1;
+        let extra = leading * lines.len().saturating_sub(1) as f32;
+        // (first label baseline, icon top). The icon moves out of the label's way, except in the
+        // middle, where the label sits on the icon.
+        let (label_y, icon_y) = match (v.label.is_empty(), v.label_position) {
+            (true, _) | (false, LabelPosition::Middle) => (108.0 - extra / 2.0, 48.0),
+            (false, LabelPosition::Top) => (40.0, 66.0 + extra / 2.0),
+            (false, LabelPosition::Bottom) => (178.0 - extra, 30.0 - extra / 2.0),
+        };
+        // The black outline keeps white text readable over icons and pictures.
         let text = (!v.label.is_empty()).then(|| {
-            format!(
-                r##"<text x="{}" y="178" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="27" font-weight="600" fill="#ffffff">{}</text>"##,
-                width / 2,
-                escape(&v.label)
-            )
+            let rows: String = lines
+                .iter()
+                .enumerate()
+                .map(|(i, line)| {
+                    format!(
+                        r##"<text x="{}" y="{}" text-anchor="middle" {LABEL_FONT} font-size="{size}" fill="#ffffff" stroke="#000000" stroke-width="6" stroke-linejoin="round" paint-order="stroke">{}</text>"##,
+                        width / 2,
+                        label_y + leading * i as f32,
+                        escape(line)
+                    )
+                })
+                .collect();
+            format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{SIZE}">{rows}</svg>"#)
         });
         let big = (!v.big.is_empty()).then(|| {
             format!(
@@ -159,19 +219,20 @@ impl Renderer {
                 eprintln!("plugin picture: {e:#}");
             }
         }
-        let writing = format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{SIZE}">{}{}</svg>"#,
-            big.as_deref().unwrap_or(""),
-            text.as_deref().unwrap_or("")
-        );
-        self.svg(&writing, &mut canvas, Transform::identity())?;
+        if let Some(big) = big {
+            let writing = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{SIZE}">{big}</svg>"#);
+            self.svg(&writing, &mut canvas, Transform::identity())?;
+        }
 
         if !v.icon.is_empty() {
-            let y = if v.label.is_empty() { 48.0 } else { 30.0 };
             // A missing icon should not take the whole page down with it.
-            if let Err(e) = self.icon(v, &mut canvas, y) {
+            if let Err(e) = self.icon(v, &mut canvas, icon_y) {
                 eprintln!("icon {}: {e:#}", v.icon);
             }
+        }
+        // After the icon, so a label in the middle is drawn on top of it.
+        if let Some(text) = text {
+            self.svg(&text, &mut canvas, Transform::identity())?;
         }
         if v.progress > 0 {
             // Stroke a dash along the rectangle, which starts at the top left going clockwise.
@@ -238,6 +299,50 @@ mod tests {
         assert_eq!((center.red(), center.green(), center.blue()), (255, 0, 0), "currentColor uses the key colour");
         let text_row = (0..196).any(|x| image.pixel(x, 170).unwrap().green() > 128);
         assert!(text_row, "label must render, so a system font was found");
+    }
+
+    #[test]
+    fn label_goes_where_the_deck_can_show_it() {
+        let mut r = Renderer::new(std::env::temp_dir());
+        let mut at = |label_position| {
+            let v = Visual {
+                label: "HHHH".into(),
+                label_position,
+                icon: "ph:square-fill".into(),
+                color: "#ff0000".into(),
+                background: "#000000".into(),
+                ..Default::default()
+            };
+            pixmap(r.png(&v, false).unwrap())
+        };
+        let white = |p: resvg::tiny_skia::PremultipliedColorU8| p.red() > 200 && p.green() > 200;
+        let white_in = |image: &Pixmap, rows: std::ops::Range<u32>| rows.clone().any(|y| (0..196).any(|x| white(image.pixel(x, y).unwrap())));
+
+        let top = at(LabelPosition::Top);
+        assert!(white_in(&top, 18..42), "label near the top");
+        assert!(!white_in(&top, 150..196), "nothing at the bottom");
+        assert_eq!(top.pixel(98, 150).unwrap().red(), 255, "icon moved down below the label");
+
+        let bottom = at(LabelPosition::Bottom);
+        assert!(white_in(&bottom, 155..180) && !white_in(&bottom, 0..40));
+
+        let middle = at(LabelPosition::Middle);
+        assert!(white_in(&middle, 85..110), "label drawn over the icon");
+        let outlined = (85..115).any(|y| (40..156).any(|x| {
+            let p = middle.pixel(x, y).unwrap();
+            p.red() < 40 && p.green() < 40 && p.alpha() == 255
+        }));
+        assert!(outlined, "a dark outline separates the label from the red icon");
+    }
+
+    #[test]
+    fn a_long_label_wraps_inside_the_margins() {
+        let mut r = Renderer::new(std::env::temp_dir());
+        let v = Visual { label: "Toggle Microphone Mute Everywhere".into(), background: "#000000".into(), ..Default::default() };
+        let image = pixmap(r.png(&v, false).unwrap());
+        let lit = |xs: std::ops::Range<u32>, ys: std::ops::Range<u32>| ys.clone().any(|y| xs.clone().any(|x| image.pixel(x, y).unwrap().green() > 128));
+        assert!(!lit(0..10, 0..196) && !lit(186..196, 0..196), "nothing runs off the sides");
+        assert!(lit(0..196, 120..150) && lit(0..196, 155..185), "two lines above the bottom edge");
     }
 
     #[test]

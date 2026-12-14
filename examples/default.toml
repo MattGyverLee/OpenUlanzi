@@ -50,6 +50,7 @@ wide = "time"  # dial, time, time_weekday, time_date, date_time_weekday, stats, 
 twelve_hour = false
 date_format = ""  # Windows picture like dd/MM/yyyy; empty is the system short date
 weekday_format = "ddd"  # ddd is short, dddd is full, in the Windows language
+label_position = "bottom"  # top, middle (over the icon) or bottom
 
 # OBS Studio, from Tools > WebSocket Server Settings. The password is stored as plain text.
 # [obs]

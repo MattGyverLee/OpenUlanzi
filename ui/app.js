@@ -296,6 +296,7 @@ function visualOf(b, control) {
   const display = control === 'wide' ? wideDisplay(b) : (b?.display ?? 'image');
   return {
     label: b?.label ?? '',
+    label_position: state.cfg.label_position ?? 'bottom',
     icon: b?.icon ?? '',
     color: b?.color ?? state.cfg.color,
     background: b?.background ?? state.cfg.background,
@@ -1911,6 +1912,9 @@ function drawSettingsView() {
     ...WIDE_DISPLAYS.filter(([id]) => id !== 'page_indicator').map(([value, text]) => h('option', { value, selected: value === cfg.wide }, text === 'Label and icon' ? 'Nothing' : text)));
   const weekday = h('select', { onchange: () => { cfg.weekday_format = weekday.value; save(); } },
     ...[['ddd', 'Short name'], ['dddd', 'Full name']].map(([value, text]) => h('option', { value, selected: value === cfg.weekday_format }, text)));
+  const labelPosition = h('select', { onchange: () => { cfg.label_position = labelPosition.value; save(); } },
+    ...[['top', 'Top'], ['middle', 'Middle, over the icon'], ['bottom', 'Bottom']]
+      .map(([value, text]) => h('option', { value, selected: value === (cfg.label_position ?? 'bottom') }, text)));
   const name = h('input', {
     type: 'text', value: cfg.name ?? '', placeholder: 'Named after its model',
     onchange: async () => { cfg.name = name.value.trim(); save(); await flushSave(); loadDevices(); },
@@ -1943,7 +1947,8 @@ function drawSettingsView() {
       field('Weekday', weekday)),
     section('Key defaults',
       color('color', 'Default icon colour'),
-      color('background', 'Default key background')),
+      color('background', 'Default key background'),
+      field('Label position', labelPosition, 'Move labels up if the bottom of the keys is hard to see from where you sit.')),
     obsSettings(),
     pluginSettings(),
     updateSettings()));
